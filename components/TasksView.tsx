@@ -1,0 +1,882 @@
+'use client';
+
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  ExternalLink,
+  Check,
+  X,
+  Trash2,
+  ClipboardCheck,
+  AlertCircle,
+  Send,
+} from 'lucide-react';
+import { useTelegramSession } from './TelegramProvider';
+import { apiRequest, openExternalUrl } from '@/lib/api-client';
+import {
+  CATEGORY_LABELS,
+  formatRelativeDate,
+  formatUsdt,
+  roundUsdt,
+  type TaskCategory,
+  type TaskRecord,
+  type TaskSubmissionRecord,
+} from '@/lib/types';
+import { CategoryIcon, StatusText } from './TaskMeta';
+
+type MainTab = 'earn' | 'post' | 'mine';
+
+const CATEGORY_FILTERS: Array<{ value: string; label: string }> = [
+  { value: 'all', label: 'All' },
+  { value: 'telegram_join', label: 'Telegram' },
+  { value: 'visit_link', label: 'Visit Link' },
+  { value: 'follow_social', label: 'Social' },
+  { value: 'app_action', label: 'App Action' },
+  { value: 'other', label: 'Custom' },
+];
+
+export function TasksView() {
+  const searchParams = useSearchParams();
+  const { user, config, updateUser, notify } = useTelegramSession();
+
+  const initialTab = useMemo<MainTab>(() => {
+    const t = searchParams.get('tab');
+    if (t === 'post' || t === 'mine') return t;
+    return 'earn';
+  }, [searchParams]);
+
+  const [tab, setTab] = useState<MainTab>(initialTab);
+  const [category, setCategory] = useState('all');
+  const [tasks, setTasks] = useState<TaskRecord[]>([]);
+  const [postedTasks, setPostedTasks] = useState<TaskRecord[]>([]);
+  const [reviewQueue, setReviewQueue] = useState<TaskSubmissionRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  // Proof submission sheet state
+  const [selectedTask, setSelectedTask] = useState<TaskRecord | null>(null);
+  const [proofText, setProofText] = useState('');
+  const [proofUrl, setProofUrl] = useState('');
+  const [submittingProof, setSubmittingProof] = useState(false);
+
+  // Post task form state
+  const [title, setTitle] = useState('');
+  const [taskCategory, setTaskCategory] = useState<TaskCategory>('telegram_join');
+  const [targetUrl, setTargetUrl] = useState('');
+  const [description, setDescription] = useState('');
+  const [proofInstructions, setProofInstructions] = useState('');
+  const [rewardUsdt, setRewardUsdt] = useState('0.25');
+  const [totalSlots, setTotalSlots] = useState('20');
+  const [autoApprove, setAutoApprove] = useState(false);
+  const [creatingTask, setCreatingTask] = useState(false);
+
+  // Review action loading state
+  const [reviewingId, setReviewingId] = useState<number | null>(null);
+
+  useEffect(() => {
+    const t = searchParams.get('tab');
+    if (t === 'post' || t === 'mine' || t === 'earn') {
+      setTab(t);
+    }
+  }, [searchParams]);
+
+  const loadEarnTasks = useCallback(async (cat: string) => {
+    setLoading(true);
+    try {
+      const qs = cat && cat !== 'all' ? `?category=${encodeURIComponent(cat)}` : '';
+      const res = await apiRequest<{ tasks: TaskRecord[] }>(`/api/tasks${qs}`);
+      setTasks(res.tasks);
+
+      const requestedId = Number(searchParams.get('task'));
+      if (requestedId > 0) {
+        const match = res.tasks.find((item) => item.id === requestedId);
+        if (match && !match.my_submission_status && match.creator_tg_id !== user?.tg_user_id) {
+          setSelectedTask(match);
+        }
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to load tasks.', 'error');
+    } finally {
+      setLoading(false);
+    }
+  }, [notify, searchParams, user?.tg_user_id]);
+
+  const loadMyTasks = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await apiRequest<{
+        posted: TaskRecord[];
+        submissions: TaskSubmissionRecord[];
+      }>('/api/tasks/mine');
+      setPostedTasks(res.posted);
+      setReviewQueue(res.submissions);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to load your campaigns.', 'error');
+    } finally {
+      setLoading(false);
+    }
+  }, [notify]);
+
+  useEffect(() => {
+    if (tab === 'earn') {
+      void loadEarnTasks(category);
+    } else if (tab === 'mine') {
+      void loadMyTasks();
+    } else {
+      setLoading(false);
+    }
+  }, [tab, category, loadEarnTasks, loadMyTasks]);
+
+  // Live campaign cost calculation
+  const parsedReward = Math.max(0, Number(rewardUsdt) || 0);
+  const parsedSlots = Math.max(0, Math.floor(Number(totalSlots) || 0));
+  const feePercent = config?.platform_fee_percent ?? 0;
+  const baseBudget = roundUsdt(parsedReward * parsedSlots);
+  const platformFee = roundUsdt((baseBudget * feePercent) / 100);
+  const totalCost = roundUsdt(baseBudget + platformFee);
+  const walletBalance = user?.wallet_balance ?? 0;
+  const hasSufficientBalance = walletBalance >= totalCost && totalCost > 0;
+
+  const pendingReviewsCount = reviewQueue.filter((s) => s.status === 'pending').length;
+
+  async function handleSubmitProof(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedTask) return;
+    if (proofText.trim().length < 2) {
+      notify('Enter proof details before submitting.', 'error');
+      return;
+    }
+    setSubmittingProof(true);
+    try {
+      const res = await apiRequest<{ submission: TaskSubmissionRecord; user?: typeof user }>(
+        `/api/tasks/${selectedTask.id}/submit`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            proof_text: proofText.trim(),
+            proof_url: proofUrl.trim(),
+          }),
+        }
+      );
+      if (res.user) updateUser(res.user);
+      notify(
+        res.submission.status === 'approved'
+          ? `Approved instantly. +${formatUsdt(res.submission.reward_usdt)} USDT added.`
+          : 'Proof submitted. Waiting for creator review.',
+        'success'
+      );
+      setSelectedTask(null);
+      setProofText('');
+      setProofUrl('');
+      await loadEarnTasks(category);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to submit proof.', 'error');
+    } finally {
+      setSubmittingProof(false);
+    }
+  }
+
+  async function handleCreateTask(e: React.FormEvent) {
+    e.preventDefault();
+    if (!hasSufficientBalance) {
+      notify('Top up your USDT balance to fund this task.', 'error');
+      return;
+    }
+    setCreatingTask(true);
+    try {
+      const res = await apiRequest<{ task: TaskRecord; user?: typeof user }>('/api/tasks', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: title.trim(),
+          category: taskCategory,
+          target_url: targetUrl.trim(),
+          description: description.trim(),
+          proof_instructions: proofInstructions.trim(),
+          reward_usdt: parsedReward,
+          total_slots: parsedSlots,
+          auto_approve: autoApprove,
+        }),
+      });
+      if (res.user) updateUser(res.user);
+      notify(`Task published. ${formatUsdt(totalCost)} USDT allocated.`, 'success');
+      setTitle('');
+      setTargetUrl('');
+      setDescription('');
+      setProofInstructions('');
+      setTab('mine');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to post task.', 'error');
+    } finally {
+      setCreatingTask(false);
+    }
+  }
+
+  async function handleReview(submissionId: number, decision: 'approved' | 'rejected') {
+    setReviewingId(submissionId);
+    try {
+      await apiRequest(`/api/submissions/${submissionId}/review`, {
+        method: 'POST',
+        body: JSON.stringify({ decision }),
+      });
+      notify(
+        decision === 'approved' ? 'Payout released to member.' : 'Submission rejected and slot reopened.',
+        'success'
+      );
+      await loadMyTasks();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not update submission.', 'error');
+    } finally {
+      setReviewingId(null);
+    }
+  }
+
+  async function handleCancelTask(taskId: number) {
+    try {
+      const res = await apiRequest<{ refunded: number; user?: typeof user }>(
+        `/api/tasks/${taskId}/cancel`,
+        { method: 'POST' }
+      );
+      if (res.user) updateUser(res.user);
+      notify(`Campaign closed. ${formatUsdt(res.refunded)} USDT refunded.`, 'success');
+      await loadMyTasks();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not cancel campaign.', 'error');
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Page Heading + Segmented Tab Bar */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-50">Tasks</h1>
+          <p className="text-sm text-slate-400 mt-0.5">
+            Complete quick tasks for USDT or fund your own campaign.
+          </p>
+        </div>
+
+        <div className="inline-flex items-center p-1 rounded-xl bg-[#0e131f] border border-[#1d273b] self-start sm:self-auto">
+          {(
+            [
+              { id: 'earn', label: 'Earn' },
+              { id: 'post', label: 'Post Task' },
+              {
+                id: 'mine',
+                label: pendingReviewsCount > 0 ? `My Posted (${pendingReviewsCount})` : 'My Posted Tasks',
+              },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className={`min-h-[40px] px-3.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                tab === item.id
+                  ? 'bg-indigo-500 text-white'
+                  : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* EARN TAB */}
+      {tab === 'earn' && (
+        <div className="space-y-4">
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            {CATEGORY_FILTERS.map((cat) => (
+              <button
+                key={cat.value}
+                type="button"
+                onClick={() => setCategory(cat.value)}
+                className={`min-h-[38px] px-3.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 border transition-colors ${
+                  category === cat.value
+                    ? 'bg-[#172036] border-cyan-500/60 text-cyan-300'
+                    : 'bg-[#0e131f] border-[#1d273b] text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                {cat.label}
+              </button>
+            ))}
+          </div>
+
+          {loading ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 animate-pulse">
+              {[1, 2, 3, 4].map((i) => (
+                <div key={i} className="h-44 rounded-2xl bg-[#0e131f] border border-[#1d273b]" />
+              ))}
+            </div>
+          ) : tasks.length === 0 ? (
+            <div className="rounded-2xl border border-[#1d273b] bg-[#0e131f] p-10 text-center space-y-2">
+              <p className="text-sm font-medium text-slate-200">No tasks in this category</p>
+              <p className="text-xs text-slate-400">Try another filter or publish your own task.</p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {tasks.map((task) => {
+                const isOwn = task.creator_tg_id === user?.tg_user_id;
+                const progressRatio =
+                  task.total_slots > 0
+                    ? Math.min(1, Math.max(0, (task.total_slots - task.remaining_slots) / task.total_slots))
+                    : 0;
+                return (
+                  <article
+                    key={task.id}
+                    className="rounded-2xl border border-[#1d273b] bg-[#0e131f] p-5 flex flex-col justify-between gap-4 hover:border-[#2c3b59] transition-colors"
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-start gap-3 min-w-0">
+                          <div className="w-10 h-10 rounded-xl bg-[#141c2d] border border-[#233049] flex items-center justify-center shrink-0">
+                            <CategoryIcon category={task.category} className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <h2 className="text-sm font-semibold text-slate-50 leading-snug">
+                              {task.title}
+                            </h2>
+                            <p className="text-xs text-slate-400 mt-1">
+                              {CATEGORY_LABELS[task.category]}
+                              <span aria-hidden="true" className="mx-1.5 text-slate-600">
+                                ·
+                              </span>
+                              <span>{task.auto_approve === 1 ? 'Auto payout' : 'Review required'}</span>
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <p className="font-mono tabular-nums text-base font-semibold text-emerald-400">
+                            +{formatUsdt(task.reward_usdt)}
+                          </p>
+                          <p className="text-[11px] text-slate-500">USDT</p>
+                        </div>
+                      </div>
+
+                      {task.description && (
+                        <p className="text-xs text-slate-300 leading-relaxed line-clamp-2">
+                          {task.description}
+                        </p>
+                      )}
+
+                      <div className="space-y-1.5">
+                        <div className="h-1.5 w-full rounded-full bg-[#172034] overflow-hidden">
+                          <div
+                            className="h-full w-full bg-gradient-to-r from-indigo-500 to-cyan-400 origin-left transition-transform duration-300"
+                            style={{ transform: `scaleX(${progressRatio})` }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-slate-400 tabular-nums">
+                          <span>{task.remaining_slots} of {task.total_slots} slots open</span>
+                          <span>by {task.creator_name || 'Member'}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => openExternalUrl(task.target_url)}
+                        className="min-h-[42px] px-3 rounded-xl text-xs font-medium text-slate-300 hover:text-white hover:bg-[#161f33] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Open Link
+                      </button>
+
+                      {task.my_submission_status ? (
+                        <div className="min-h-[42px] px-3 flex items-center">
+                          <StatusText status={task.my_submission_status} />
+                        </div>
+                      ) : isOwn ? (
+                        <span className="text-xs text-slate-500 pr-2">Your campaign</span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedTask(task);
+                            setProofText('');
+                            setProofUrl('');
+                          }}
+                          className="min-h-[42px] px-4 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-medium active:scale-[0.98] transition-all whitespace-nowrap"
+                        >
+                          Complete Task
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* POST TASK TAB */}
+      {tab === 'post' && (
+        <form
+          onSubmit={handleCreateTask}
+          className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start"
+        >
+          <div className="lg:col-span-8 rounded-2xl border border-[#1d273b] bg-[#0e131f] p-5 sm:p-6 space-y-5">
+            <div>
+              <h2 className="text-base font-semibold text-slate-50">Campaign details</h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Funds are reserved from your USDT balance and released only when work is approved.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <label className="sm:col-span-2 block space-y-1.5">
+                <span className="text-xs font-medium text-slate-300">Task title</span>
+                <input
+                  required
+                  minLength={4}
+                  maxLength={90}
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="e.g. Join our official Telegram announcements channel"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#090d16] border border-[#233049] text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-400"
+                />
+              </label>
+
+              <label className="block space-y-1.5">
+                <span className="text-xs font-medium text-slate-300">Category</span>
+                <select
+                  value={taskCategory}
+                  onChange={(e) => setTaskCategory(e.target.value as TaskCategory)}
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#090d16] border border-[#233049] text-sm text-slate-100 focus:outline-none focus:border-indigo-400"
+                >
+                  {Object.entries(CATEGORY_LABELS).map(([key, label]) => (
+                    <option key={key} value={key}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block space-y-1.5">
+                <span className="text-xs font-medium text-slate-300">Target URL</span>
+                <input
+                  required
+                  type="url"
+                  value={targetUrl}
+                  onChange={(e) => setTargetUrl(e.target.value)}
+                  placeholder="https://t.me/YourChannel"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#090d16] border border-[#233049] text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-400"
+                />
+              </label>
+
+              <label className="block space-y-1.5">
+                <span className="text-xs font-medium text-slate-300">Reward per user (USDT)</span>
+                <input
+                  required
+                  type="number"
+                  min="0.05"
+                  step="0.01"
+                  value={rewardUsdt}
+                  onChange={(e) => setRewardUsdt(e.target.value)}
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#090d16] border border-[#233049] font-mono tabular-nums text-sm text-emerald-400 focus:outline-none focus:border-indigo-400"
+                />
+              </label>
+
+              <label className="block space-y-1.5">
+                <span className="text-xs font-medium text-slate-300">Total slots</span>
+                <input
+                  required
+                  type="number"
+                  min="1"
+                  max="10000"
+                  step="1"
+                  value={totalSlots}
+                  onChange={(e) => setTotalSlots(e.target.value)}
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#090d16] border border-[#233049] font-mono tabular-nums text-sm text-slate-100 focus:outline-none focus:border-indigo-400"
+                />
+              </label>
+
+              <label className="sm:col-span-2 block space-y-1.5">
+                <span className="text-xs font-medium text-slate-300">Proof instructions</span>
+                <input
+                  required
+                  minLength={4}
+                  maxLength={240}
+                  value={proofInstructions}
+                  onChange={(e) => setProofInstructions(e.target.value)}
+                  placeholder="e.g. Submit your Telegram @username or screenshot link"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#090d16] border border-[#233049] text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-400"
+                />
+              </label>
+
+              <label className="sm:col-span-2 block space-y-1.5">
+                <span className="text-xs font-medium text-slate-300">Short description (optional)</span>
+                <textarea
+                  rows={2}
+                  maxLength={400}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="Explain the exact action members should take."
+                  className="w-full px-3.5 py-3 rounded-xl bg-[#090d16] border border-[#233049] text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-400 resize-none"
+                />
+              </label>
+            </div>
+
+            <label className="flex items-start gap-3 pt-1 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={autoApprove}
+                onChange={(e) => setAutoApprove(e.target.checked)}
+                className="mt-1 w-4 h-4 accent-indigo-500 rounded"
+              />
+              <div>
+                <p className="text-sm font-medium text-slate-100">Auto-approve submissions</p>
+                <p className="text-xs text-slate-400">
+                  Release USDT immediately when proof is submitted instead of reviewing manually.
+                </p>
+              </div>
+            </label>
+          </div>
+
+          {/* Live Total Cost Summary */}
+          <aside className="lg:col-span-4 rounded-2xl border border-[#24314a] bg-[#0e131f] p-5 sm:p-6 space-y-5 lg:sticky lg:top-20">
+            <h3 className="text-sm font-semibold text-slate-100">Budget breakdown</h3>
+
+            <dl className="space-y-3 text-sm">
+              <div className="flex items-center justify-between">
+                <dt className="text-slate-400">Reward × Slots</dt>
+                <dd className="font-mono tabular-nums text-slate-100">
+                  {formatUsdt(baseBudget)} USDT
+                </dd>
+              </div>
+              {feePercent > 0 && (
+                <div className="flex items-center justify-between">
+                  <dt className="text-slate-400">Service fee ({feePercent}%)</dt>
+                  <dd className="font-mono tabular-nums text-slate-300">
+                    {formatUsdt(platformFee)} USDT
+                  </dd>
+                </div>
+              )}
+              <div className="flex items-center justify-between pt-3 border-t border-[#1d273b]">
+                <dt className="font-medium text-slate-100">Total cost</dt>
+                <dd className="font-mono tabular-nums text-xl font-semibold text-cyan-300">
+                  {formatUsdt(totalCost)} USDT
+                </dd>
+              </div>
+              <div className="flex items-center justify-between text-xs">
+                <dt className="text-slate-400">Current balance</dt>
+                <dd className="font-mono tabular-nums text-emerald-400">
+                  {formatUsdt(walletBalance)} USDT
+                </dd>
+              </div>
+              <div className="flex items-center justify-between text-xs">
+                <dt className="text-slate-400">Remaining after post</dt>
+                <dd
+                  className={`font-mono tabular-nums ${
+                    hasSufficientBalance ? 'text-slate-200' : 'text-rose-400'
+                  }`}
+                >
+                  {formatUsdt(walletBalance - totalCost)} USDT
+                </dd>
+              </div>
+            </dl>
+
+            {!hasSufficientBalance && totalCost > 0 && (
+              <div className="flex items-start gap-2 p-3 rounded-xl bg-rose-500/10 text-rose-300 text-xs">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>
+                  Insufficient balance.{' '}
+                  <Link href="/wallet?tab=deposit" className="underline font-medium text-rose-200">
+                    Deposit USDT (BEP20)
+                  </Link>
+                </span>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={creatingTask || !hasSufficientBalance}
+              className="w-full min-h-[48px] rounded-xl bg-indigo-500 hover:bg-indigo-400 disabled:bg-[#1a2335] disabled:text-slate-500 text-white text-sm font-medium active:scale-[0.98] transition-all inline-flex items-center justify-center gap-2"
+            >
+              <Send className="w-4 h-4" />
+              <span>{creatingTask ? 'Publishing…' : 'Publish Task'}</span>
+            </button>
+          </aside>
+        </form>
+      )}
+
+      {/* MY POSTED TASKS TAB */}
+      {tab === 'mine' && (
+        <div className="space-y-6">
+          {/* Pending Proofs Review Queue */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold text-slate-100">Submitted proofs to review</h2>
+              <span className="text-xs text-slate-400 tabular-nums">
+                {pendingReviewsCount} pending
+              </span>
+            </div>
+
+            {loading ? (
+              <div className="h-28 rounded-2xl bg-[#0e131f] animate-pulse" />
+            ) : reviewQueue.length === 0 ? (
+              <div className="rounded-2xl border border-[#1d273b] bg-[#0e131f] p-8 text-center">
+                <ClipboardCheck className="w-7 h-7 text-slate-500 mx-auto mb-2" />
+                <p className="text-sm text-slate-300">No proof submissions yet</p>
+                <p className="text-xs text-slate-500 mt-1">
+                  Submitted member proofs will appear here for 1-click payout release.
+                </p>
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-[#1d273b] bg-[#0e131f] divide-y divide-[#1a2335]">
+                {reviewQueue.map((sub) => (
+                  <div
+                    key={sub.id}
+                    className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <p className="text-sm font-medium text-slate-100 truncate">
+                        {sub.task_title}
+                      </p>
+                      <p className="text-xs text-slate-400">
+                        {sub.worker_name}
+                        {sub.worker_username ? ` (@${sub.worker_username})` : ''}
+                        <span aria-hidden="true" className="mx-1.5 text-slate-600">
+                          ·
+                        </span>
+                        <span className="font-mono tabular-nums text-emerald-400">
+                          {formatUsdt(sub.reward_usdt)} USDT
+                        </span>
+                        <span aria-hidden="true" className="mx-1.5 text-slate-600">
+                          ·
+                        </span>
+                        <span>{formatRelativeDate(sub.created_at)}</span>
+                      </p>
+                      <p className="text-xs text-slate-200 bg-[#090d16] rounded-lg px-3 py-2 mt-2 border border-[#1c263a]">
+                        {sub.proof_text}
+                        {sub.proof_url && (
+                          <button
+                            type="button"
+                            onClick={() => openExternalUrl(sub.proof_url!)}
+                            className="inline-flex items-center gap-1 text-cyan-400 hover:underline ml-2"
+                          >
+                            Proof link
+                            <ExternalLink className="w-3 h-3" />
+                          </button>
+                        )}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {sub.status === 'pending' ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={reviewingId === sub.id}
+                            onClick={() => void handleReview(sub.id, 'approved')}
+                            className="min-h-[42px] px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#052016] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                          >
+                            <Check className="w-4 h-4" />
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            disabled={reviewingId === sub.id}
+                            onClick={() => void handleReview(sub.id, 'rejected')}
+                            className="min-h-[42px] px-3.5 rounded-xl bg-[#182133] hover:bg-rose-500/20 hover:text-rose-300 border border-[#28354f] text-slate-300 text-xs font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                          >
+                            <X className="w-4 h-4" />
+                            Reject
+                          </button>
+                        </>
+                      ) : (
+                        <StatusText status={sub.status} />
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Posted Campaigns List */}
+          <section className="space-y-3">
+            <h2 className="text-base font-semibold text-slate-100">Your posted campaigns</h2>
+            {postedTasks.length === 0 ? (
+              <div className="rounded-2xl border border-[#1d273b] bg-[#0e131f] p-8 text-center space-y-2">
+                <p className="text-sm text-slate-300">You have not posted a task yet</p>
+                <button
+                  type="button"
+                  onClick={() => setTab('post')}
+                  className="min-h-[42px] px-4 rounded-xl bg-indigo-500 text-white text-xs font-medium"
+                >
+                  Create your first task
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {postedTasks.map((t) => {
+                  const ratio = t.total_slots > 0 ? t.completed_slots / t.total_slots : 0;
+                  return (
+                    <div
+                      key={t.id}
+                      className="rounded-2xl border border-[#1d273b] bg-[#0e131f] p-5 space-y-3"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <h3 className="text-sm font-semibold text-slate-100 truncate">
+                            {t.title}
+                          </h3>
+                          <p className="text-xs text-slate-400 mt-1">
+                            {CATEGORY_LABELS[t.category]}
+                            <span aria-hidden="true" className="mx-1.5 text-slate-600">
+                              ·
+                            </span>
+                            <span className="font-mono tabular-nums text-emerald-400">
+                              {formatUsdt(t.reward_usdt)} USDT
+                            </span>
+                          </p>
+                        </div>
+                        <StatusText status={t.status} />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="h-1.5 rounded-full bg-[#172034] overflow-hidden">
+                          <div
+                            className="h-full w-full bg-emerald-400 origin-left transition-transform duration-300"
+                            style={{ transform: `scaleX(${Math.min(1, ratio)})` }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between text-xs text-slate-400 tabular-nums">
+                          <span>
+                            {t.completed_slots} / {t.total_slots} paid
+                          </span>
+                          <span>{t.remaining_slots} slots remaining</span>
+                        </div>
+                      </div>
+
+                      {t.status === 'active' && (
+                        <div className="flex items-center justify-between pt-2 border-t border-[#1a2335]">
+                          <span className="text-xs text-slate-400">
+                            Refundable:{' '}
+                            <span className="font-mono tabular-nums text-slate-200">
+                              {formatUsdt(t.remaining_slots * t.reward_usdt)} USDT
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void handleCancelTask(t.id)}
+                            className="min-h-[38px] px-3 rounded-lg text-xs font-medium text-rose-400 hover:bg-rose-500/10 inline-flex items-center gap-1 transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Close & Refund
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* Proof Submission Sheet / Modal */}
+      <AnimatePresence>
+        {selectedTask && (
+          <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setSelectedTask(null)}
+              className="absolute inset-0 bg-black/70 backdrop-blur-sm"
+            />
+            <motion.div
+              initial={{ opacity: 0, y: 28 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 28 }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+              className="relative w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl bg-[#0e131f] border border-[#24314a] p-6 space-y-5 shadow-2xl pb-safe"
+            >
+              <div className="w-10 h-1 rounded-full bg-[#2b3854] mx-auto sm:hidden -mt-2 mb-1" />
+
+              <div className="flex items-start justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <p className="text-xs font-medium text-cyan-400">
+                    {CATEGORY_LABELS[selectedTask.category]} · +{formatUsdt(selectedTask.reward_usdt)} USDT
+                  </p>
+                  <h2 className="text-lg font-semibold text-slate-50 leading-snug">
+                    {selectedTask.title}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedTask(null)}
+                  aria-label="Close"
+                  className="min-h-[40px] min-w-[40px] rounded-lg flex items-center justify-center text-slate-400 hover:bg-[#172136]"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-4 rounded-xl bg-[#090d16] border border-[#1d273b] space-y-2">
+                <p className="text-xs font-medium text-slate-300">Step 1 · Complete the action</p>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  {selectedTask.description || 'Open the link below and complete the requested step.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => openExternalUrl(selectedTask.target_url)}
+                  className="min-h-[42px] px-4 mt-1 rounded-xl bg-[#162036] hover:bg-[#1d2944] text-cyan-300 text-xs font-medium inline-flex items-center gap-2 transition-colors"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  Open Task Link
+                </button>
+              </div>
+
+              <form onSubmit={handleSubmitProof} className="space-y-4">
+                <label className="block space-y-1.5">
+                  <span className="text-xs font-medium text-slate-300">
+                    Step 2 · Submit proof ({selectedTask.proof_instructions})
+                  </span>
+                  <textarea
+                    required
+                    minLength={2}
+                    maxLength={500}
+                    rows={3}
+                    value={proofText}
+                    onChange={(e) => setProofText(e.target.value)}
+                    placeholder="Enter your @username, completion note, or confirmation text"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#090d16] border border-[#233049] text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-400 resize-none"
+                  />
+                </label>
+
+                <label className="block space-y-1.5">
+                  <span className="text-xs font-medium text-slate-400">
+                    Screenshot / link (optional)
+                  </span>
+                  <input
+                    type="url"
+                    value={proofUrl}
+                    onChange={(e) => setProofUrl(e.target.value)}
+                    placeholder="https://..."
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#090d16] border border-[#233049] text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-400"
+                  />
+                </label>
+
+                <button
+                  type="submit"
+                  disabled={submittingProof}
+                  className="w-full min-h-[48px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#052016] text-sm font-semibold active:scale-[0.98] transition-all disabled:opacity-50"
+                >
+                  {submittingProof ? 'Submitting…' : 'Submit Proof'}
+                </button>
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

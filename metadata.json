@@ -1,0 +1,6 @@
+{
+  "name": "Task Bot",
+  "description": "Fast Telegram Mini App micro-task marketplace and BEP20 USDT wallet powered by Hono and Cloudflare D1.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

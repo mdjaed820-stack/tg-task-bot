@@ -1,0 +1,1471 @@
+import { Hono } from 'hono';
+import { z } from 'zod';
+import { getRepository, getRuntimeEnv } from '../db';
+import type { TaskBotEnv, TaskBotRepository } from '../db/types';
+import {
+  isAdminTelegramId,
+  PREVIEW_USER,
+  verifyTelegramInitData,
+} from '../telegram-auth';
+import {
+  constantTimeEqual,
+  isSafeGatewayUrl,
+  isValidBep20Address,
+  isValidBep20TxHash,
+  isValidTgId,
+  maskSecret,
+  sanitizeHttpUrl,
+} from '../security';
+import {
+  roundUsdt,
+  type AnalystCategoryMetric,
+  type AnalystSummary,
+  type TaskCategory,
+  type TaskStatus,
+  type UserRecord,
+} from '../types';
+import {
+  decryptSecret,
+  encryptSecret,
+  signSessionToken,
+  verifySessionToken,
+} from '../crypto';
+import {
+  buildCookieHeader,
+  consumeGoogleOAuthState,
+  createGoogleOAuthState,
+  OAUTH_NONCE_COOKIE,
+  parseCookieHeader,
+  renderGoogleCallbackHtml,
+  resolveSiteOrigin,
+  SESSION_COOKIE_NAME,
+} from '../oauth';
+
+type Variables = {
+  env: TaskBotEnv;
+  repo: TaskBotRepository;
+  user: UserRecord;
+  isAdmin: boolean;
+  isPreview: boolean;
+  authProvider: 'telegram' | 'google' | 'preview';
+};
+
+const createTaskSchema = z.object({
+  title: z.string().trim().min(4).max(90),
+  description: z.string().trim().max(400).optional().default(''),
+  category: z.enum(['telegram_join', 'visit_link', 'follow_social', 'app_action', 'other']),
+  target_url: z.string().trim().min(6).max(500),
+  proof_instructions: z.string().trim().min(4).max(240),
+  reward_usdt: z.coerce.number().positive().min(0.05).max(500),
+  total_slots: z.coerce.number().int().min(1).max(10000),
+  auto_approve: z.boolean().optional().default(false),
+});
+
+const submitProofSchema = z.object({
+  proof_text: z.string().trim().min(2).max(500),
+  proof_url: z.string().trim().max(500).optional().or(z.literal('')),
+});
+
+const reviewSubmissionSchema = z.object({
+  decision: z.enum(['approved', 'rejected']),
+  note: z.string().trim().max(240).optional().or(z.literal('')),
+});
+
+const depositCreateSchema = z.object({
+  amount_usdt: z.coerce.number().positive().min(1).max(100000),
+});
+
+const verifyTxSchema = z.object({
+  tx_hash: z.string().trim().min(60).max(80),
+  amount_usdt: z.coerce.number().positive().min(1).max(100000),
+});
+
+const withdrawSchema = z.object({
+  amount_usdt: z.coerce.number().positive().min(1).max(100000),
+  bep20_address: z.string().trim().min(40).max(50),
+});
+
+const adminAdjustSchema = z.object({
+  amount_delta: z.coerce.number().min(-100000).max(100000).refine((v) => v !== 0, 'Amount must be non-zero'),
+  note: z.string().trim().min(2).max(200),
+});
+
+const adminWithdrawalSchema = z.object({
+  decision: z.enum(['approved', 'rejected']),
+  tx_hash: z.string().trim().max(90).optional().or(z.literal('')),
+  admin_note: z.string().trim().max(240).optional().or(z.literal('')),
+});
+
+const adminTaskPatchSchema = z.object({
+  status: z.enum(['active', 'paused', 'completed', 'cancelled']).optional(),
+  featured: z.union([z.boolean(), z.number().int().min(0).max(1)]).optional(),
+});
+
+const adminSettingsSchema = z.object({
+  bot_token: z.string().trim().optional(),
+  payment_gateway_url: z.string().trim().max(300).optional(),
+  payment_gateway_api_key: z.string().trim().optional(),
+  bep20_deposit_address: z.string().trim().max(80).optional(),
+  min_deposit_usdt: z.coerce.number().min(0.5).max(10000).optional(),
+  min_withdraw_usdt: z.coerce.number().min(0.5).max(10000).optional(),
+  withdraw_fee_percent: z.coerce.number().min(0).max(25).optional(),
+  referral_bonus_percent: z.coerce.number().min(0).max(50).optional(),
+  platform_fee_percent: z.coerce.number().min(0).max(25).optional(),
+  support_handle: z.string().trim().max(64).optional(),
+  bot_username: z.string().trim().max(64).optional(),
+  site_url: z.string().trim().max(300).optional(),
+  site_name: z.string().trim().min(1).max(60).optional(),
+  site_tagline: z.string().trim().max(140).optional(),
+  google_login_enabled: z.union([z.boolean(), z.enum(['true', 'false'])]).optional(),
+  google_client_id: z.string().trim().max(240).optional(),
+  google_client_secret: z.string().trim().max(240).optional(),
+});
+
+const brandingUploadSchema = z.object({
+  kind: z.enum(['logo', 'favicon']),
+  mime_type: z.string().trim().min(3).max(80),
+  data_base64: z.string().min(8).max(2_200_000),
+});
+
+const LOGO_MIMES = new Map<string, string>([
+  ['image/png', 'png'],
+  ['image/jpeg', 'jpg'],
+  ['image/jpg', 'jpg'],
+  ['image/webp', 'webp'],
+  ['image/svg+xml', 'svg'],
+]);
+
+const FAVICON_MIMES = new Map<string, string>([
+  ['image/png', 'png'],
+  ['image/x-icon', 'ico'],
+  ['image/vnd.microsoft.icon', 'ico'],
+  ['image/svg+xml', 'svg'],
+]);
+
+function sanitizeSvgString(svg: string): string {
+  return svg
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/javascript:/gi, '');
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const clean = b64.replace(/\s+/g, '');
+  const binary = atob(clean);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function errorMessage(err: unknown, fallback = 'Request failed.'): string {
+  if (err instanceof Error && err.message && err.message.length < 180) {
+    return err.message;
+  }
+  return fallback;
+}
+
+export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
+  const app = new Hono<{ Variables: Variables }>().basePath('/api');
+
+  app.onError((err, c) => {
+    console.error('[task-bot-api]', err);
+    return c.json({ error: errorMessage(err, 'Unable to complete request right now.') }, 500);
+  });
+
+  // Public health endpoint (no sensitive info)
+  app.get('/health', (c) => c.json({ ok: true }));
+
+  // Public site branding & auth capabilities (no auth required)
+  app.get('/branding', async (c) => {
+    const env = getRuntimeEnv(workerEnv);
+    const repo = getRepository(env);
+    const config = await repo.getPublicConfig(env);
+    const origin = resolveSiteOrigin(c.req.raw, env, config.site_url);
+    return c.json({
+      config: {
+        ...config,
+        detected_origin: origin,
+      },
+    });
+  });
+
+  // Public media streaming route for Cloudflare R2 branding assets
+  app.get('/media/*', async (c) => {
+    const env = getRuntimeEnv(workerEnv);
+    if (!env.MEDIA_BUCKET) {
+      return c.json({ error: 'Media storage is not active.' }, 404);
+    }
+    const rawKey = c.req.path.replace(/^\/api\/media\//, '').replace(/^\/+/, '');
+    if (!rawKey || rawKey.includes('..') || !/^[a-zA-Z0-9/_\-.]+$/.test(rawKey)) {
+      return c.json({ error: 'Invalid media key.' }, 400);
+    }
+    const obj = await env.MEDIA_BUCKET.get(rawKey);
+    if (!obj || !obj.body) {
+      return c.json({ error: 'Asset not found.' }, 404);
+    }
+    const contentType = obj.httpMetadata?.contentType || 'application/octet-stream';
+    return new Response(obj.body, {
+      status: 200,
+      headers: {
+        'Content-Type': contentType,
+        'Cache-Control': 'public, max-age=86400',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  });
+
+  // ---- Google OAuth 2.0 Routes ----
+  app.get('/auth/google', async (c) => {
+    const env = getRuntimeEnv(workerEnv);
+    const repo = getRepository(env);
+    const config = await repo.getPublicConfig(env);
+    const clientId =
+      (await repo.getSettingValue('google_client_id')) || env.GOOGLE_CLIENT_ID || '';
+    const storedSecret = await repo.getSettingValue('google_client_secret');
+    const clientSecret = (await decryptSecret(storedSecret, env)) || env.GOOGLE_CLIENT_SECRET || '';
+    const mode = c.req.query('mode') === 'popup' ? 'popup' : 'redirect';
+
+    if (!config.google_login_enabled || !clientId.trim() || !clientSecret.trim()) {
+      if (mode === 'popup') {
+        return c.json({ error: 'Google Login is not enabled yet.' }, 400);
+      }
+      return c.redirect('/login?error=google_disabled', 302);
+    }
+
+    const origin = resolveSiteOrigin(c.req.raw, env, config.site_url);
+    const redirectUri = `${origin}/api/auth/google/callback`;
+    const { state, nonce } = await createGoogleOAuthState(redirectUri, mode);
+
+    const params = new URLSearchParams({
+      client_id: clientId.trim(),
+      redirect_uri: redirectUri,
+      response_type: 'code',
+      scope: 'openid email profile',
+      access_type: 'online',
+      prompt: 'select_account',
+      state,
+    });
+    const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+    const isHttps = origin.startsWith('https://');
+    c.header(
+      'Set-Cookie',
+      buildCookieHeader(OAUTH_NONCE_COOKIE, nonce, {
+        maxAge: 600,
+        path: '/api/auth/google/callback',
+        isHttps,
+      })
+    );
+
+    if (mode === 'popup') {
+      return c.json({ url: authUrl });
+    }
+    return c.redirect(authUrl, 302);
+  });
+
+  const handleGoogleCallback = async (c: import('hono').Context<{ Variables: Variables }>) => {
+    const env = getRuntimeEnv(workerEnv);
+    const repo = getRepository(env);
+    const config = await repo.getPublicConfig(env);
+    const origin = resolveSiteOrigin(c.req.raw, env, config.site_url);
+    const isHttps = origin.startsWith('https://');
+
+    const clearNonce = () => {
+      c.header(
+        'Set-Cookie',
+        buildCookieHeader(OAUTH_NONCE_COOKIE, '', {
+          maxAge: 0,
+          path: '/api/auth/google/callback',
+          isHttps,
+        }),
+        { append: true }
+      );
+    };
+
+    const oauthErr = c.req.query('error');
+    const code = c.req.query('code');
+    const state = c.req.query('state');
+    const cookies = parseCookieHeader(c.req.header('cookie'));
+    const cookieNonce = cookies[OAUTH_NONCE_COOKIE];
+
+    clearNonce();
+
+    if (oauthErr || !code || !state) {
+      return c.html(renderGoogleCallbackHtml(false, 'Google sign-in was cancelled.'), 400);
+    }
+
+    const stateCheck = await consumeGoogleOAuthState(state, cookieNonce);
+    if (!stateCheck.valid || !stateCheck.redirectUri) {
+      return c.html(renderGoogleCallbackHtml(false, 'Session verification expired. Please try again.'), 400);
+    }
+
+    const clientId =
+      (await repo.getSettingValue('google_client_id')) || env.GOOGLE_CLIENT_ID || '';
+    const storedSecret = await repo.getSettingValue('google_client_secret');
+    const clientSecret = (await decryptSecret(storedSecret, env)) || env.GOOGLE_CLIENT_SECRET || '';
+
+    if (!clientId.trim() || !clientSecret.trim()) {
+      return c.html(renderGoogleCallbackHtml(false, 'Google Login is not configured.'), 400);
+    }
+
+    try {
+      const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          code,
+          client_id: clientId.trim(),
+          client_secret: clientSecret.trim(),
+          redirect_uri: stateCheck.redirectUri,
+          grant_type: 'authorization_code',
+        }).toString(),
+        signal: AbortSignal.timeout(10000),
+      });
+
+      const tokenJson = (await tokenRes.json().catch(() => null)) as
+        | { access_token?: string }
+        | null;
+      if (!tokenRes.ok || !tokenJson?.access_token) {
+        return c.html(renderGoogleCallbackHtml(false, 'Could not complete Google authentication.'), 400);
+      }
+
+      const profileRes = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+        headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+        signal: AbortSignal.timeout(8000),
+      });
+      const profile = (await profileRes.json().catch(() => null)) as {
+        id?: string;
+        email?: string;
+        name?: string;
+        given_name?: string;
+        family_name?: string;
+        picture?: string;
+      } | null;
+
+      if (!profileRes.ok || !profile?.id || !profile?.email) {
+        return c.html(renderGoogleCallbackHtml(false, 'Unable to read Google account profile.'), 400);
+      }
+
+      const firstName =
+        (profile.given_name || profile.name?.split(' ')[0] || profile.email.split('@')[0] || 'Member').slice(0, 80);
+      const lastName = profile.family_name ? profile.family_name.slice(0, 80) : null;
+      const safePicture =
+        profile.picture && profile.picture.startsWith('https://') ? profile.picture : null;
+
+      const user = await repo.upsertGoogleUser({
+        google_id: String(profile.id),
+        email: String(profile.email),
+        first_name: firstName,
+        last_name: lastName,
+        photo_url: safePicture,
+      });
+
+      if (user.is_banned === 1) {
+        return c.html(renderGoogleCallbackHtml(false, 'This account has been suspended.'), 403);
+      }
+
+      const sessionToken = await signSessionToken(
+        { uid: user.tg_user_id, provider: 'google', email: user.email ?? null },
+        env
+      );
+
+      c.header(
+        'Set-Cookie',
+        buildCookieHeader(SESSION_COOKIE_NAME, sessionToken, {
+          maxAge: 60 * 60 * 24 * 7,
+          path: '/',
+          isHttps,
+        }),
+        { append: true }
+      );
+
+      return c.html(renderGoogleCallbackHtml(true), 200);
+    } catch {
+      return c.html(renderGoogleCallbackHtml(false, 'Sign-in failed. Please try again.'), 500);
+    }
+  };
+
+  app.get('/auth/google/callback', handleGoogleCallback);
+  app.get('/auth/google/callback/', handleGoogleCallback);
+
+  app.post('/auth/logout', async (c) => {
+    const env = getRuntimeEnv(workerEnv);
+    const repo = getRepository(env);
+    const config = await repo.getPublicConfig(env);
+    const origin = resolveSiteOrigin(c.req.raw, env, config.site_url);
+    const reqOrigin = c.req.header('origin');
+    if (reqOrigin && reqOrigin !== origin && reqOrigin !== new URL(c.req.url).origin) {
+      return c.json({ error: 'Invalid request origin.' }, 403);
+    }
+    const isHttps = origin.startsWith('https://');
+    c.header(
+      'Set-Cookie',
+      buildCookieHeader(SESSION_COOKIE_NAME, '', { maxAge: 0, path: '/', isHttps })
+    );
+    return c.json({ ok: true });
+  });
+
+  // TakaPay / TakaPulse payment webhook (server-to-server)
+  app.post('/webhooks/takapay', async (c) => {
+    const env = getRuntimeEnv(workerEnv);
+    const repo = getRepository(env);
+    const storedKey = await repo.getSettingValue('payment_gateway_api_key');
+    const expectedKey =
+      (await decryptSecret(storedKey, env)) || env.PAYMENT_GATEWAY_API_KEY || '';
+    const receivedKey =
+      c.req.header('x-api-key') ||
+      c.req.header('authorization')?.replace(/^Bearer\s+/i, '') ||
+      '';
+
+    if (!expectedKey || !receivedKey || !constantTimeEqual(receivedKey, expectedKey)) {
+      return c.json({ error: 'Unauthorized webhook caller.' }, 401);
+    }
+
+    const body = await c.req.json().catch(() => null);
+    const paymentId = body?.payment_id || body?.id || body?.data?.payment_id;
+    const status = String(body?.status || body?.data?.status || '').toLowerCase();
+    const txHash = body?.tx_hash || body?.data?.tx_hash || null;
+
+    if (!paymentId) {
+      return c.json({ error: 'Missing payment_id.' }, 400);
+    }
+
+    const deposits = await repo.listDeposits();
+    const match = deposits.find((d) => d.provider_payment_id === String(paymentId));
+    if (!match) {
+      return c.json({ error: 'Deposit record not found.' }, 404);
+    }
+
+    if (['paid', 'confirmed', 'completed', 'success'].includes(status)) {
+      await repo.confirmDepositById(match.id, txHash ? String(txHash) : null);
+    } else if (['failed', 'expired', 'cancelled'].includes(status)) {
+      await repo.markDepositFailed(match.id);
+    }
+
+    return c.json({ received: true });
+  });
+
+  // Auth middleware for all interactive Mini App & Web endpoints
+  app.use('*', async (c, next) => {
+    const path = c.req.path;
+    if (
+      path === '/api/health' ||
+      path === '/api/branding' ||
+      path.startsWith('/api/media/') ||
+      path === '/api/webhooks/takapay' ||
+      path === '/api/auth/google' ||
+      path === '/api/auth/google/callback' ||
+      path === '/api/auth/google/callback/' ||
+      path === '/api/auth/logout'
+    ) {
+      return next();
+    }
+
+    const env = getRuntimeEnv(workerEnv);
+    const repo = getRepository(env);
+    const initData =
+      c.req.header('x-telegram-init-data') ||
+      c.req.header('authorization')?.replace(/^tma\s+/i, '') ||
+      '';
+
+    const storedBotToken = await repo.getSettingValue('bot_token');
+    const botToken = (await decryptSecret(storedBotToken, env)) || env.BOT_TOKEN || '';
+    const allowPreview = env.NODE_ENV !== 'production' || env.DEV_PREVIEW_AUTH === 'true';
+    const cookies = parseCookieHeader(c.req.header('cookie'));
+    const sessionCookie = cookies[SESSION_COOKIE_NAME];
+
+    let user: UserRecord | null = null;
+    let isPreview = false;
+    let authProvider: 'telegram' | 'google' | 'preview' = 'telegram';
+
+    if (initData.trim()) {
+      const verified = await verifyTelegramInitData(initData, botToken);
+      if (!verified.ok || !verified.user) {
+        return c.json({ error: verified.error || 'Telegram authentication failed.' }, 401);
+      }
+      user = await repo.upsertUser(verified.user);
+      authProvider = 'telegram';
+    } else if (sessionCookie) {
+      const session = await verifySessionToken(sessionCookie, env);
+      if (session) {
+        const method = c.req.method.toUpperCase();
+        if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+          const reqOrigin = c.req.header('origin');
+          const siteUrlOverride = await repo.getSettingValue('site_url');
+          const expectedOrigin = resolveSiteOrigin(c.req.raw, env, siteUrlOverride);
+          const requestOrigin = new URL(c.req.url).origin;
+          if (reqOrigin && reqOrigin !== expectedOrigin && reqOrigin !== requestOrigin) {
+            return c.json({ error: 'Cross-origin request blocked.' }, 403);
+          }
+        }
+        const existing = await repo.getUserByTgId(session.uid);
+        if (existing) {
+          user = existing;
+          authProvider = 'google';
+        }
+      }
+    }
+
+    if (!user && allowPreview) {
+      const refHeader = c.req.header('x-referral-id') || '';
+      user = await repo.upsertUser({
+        ...PREVIEW_USER,
+        start_param: isValidTgId(refHeader) ? refHeader : null,
+      });
+      isPreview = true;
+      authProvider = 'preview';
+    }
+
+    if (!user) {
+      return c.json({ error: 'Please open this app in Telegram or sign in with Google.' }, 401);
+    }
+
+    if (user.is_banned === 1) {
+      return c.json({ error: 'This account has been suspended.' }, 403);
+    }
+
+    const isAdmin = isAdminTelegramId(user.tg_user_id, env.ADMIN_TG_IDS, allowPreview, isPreview);
+    c.set('env', env);
+    c.set('repo', repo);
+    c.set('user', user);
+    c.set('isAdmin', isAdmin);
+    c.set('isPreview', isPreview);
+    c.set('authProvider', authProvider);
+    return next();
+  });
+
+  // ---- Auth & Bootstrap ----
+  app.get('/auth/me', async (c) => {
+    const repo = c.get('repo');
+    const env = c.get('env');
+    const config = await repo.getPublicConfig(env);
+    const origin = resolveSiteOrigin(c.req.raw, env, config.site_url);
+    return c.json({
+      user: c.get('user'),
+      is_admin: c.get('isAdmin'),
+      is_preview: c.get('isPreview'),
+      auth_provider: c.get('authProvider'),
+      config: {
+        ...config,
+        detected_origin: origin,
+      },
+    });
+  });
+
+  // ---- Analytics Summary (powers Analyst Card on Home & Admin) ----
+  app.get('/analytics/summary', async (c) => {
+    const repo = c.get('repo');
+    const [tasks, deposits, withdrawals, creatorSubs] = await Promise.all([
+      repo.listAllTasks(),
+      repo.listDeposits(),
+      repo.listWithdrawals(),
+      repo.listSubmissionsForCreator(c.get('user').tg_user_id),
+    ]);
+
+    let totalSlots = 0;
+    let completedSlots = 0;
+    let remainingSlots = 0;
+    let rewardSum = 0;
+    const catMap = new Map<TaskCategory, AnalystCategoryMetric>();
+
+    for (const t of tasks) {
+      totalSlots += t.total_slots;
+      completedSlots += t.completed_slots;
+      remainingSlots += t.remaining_slots;
+      rewardSum += t.reward_usdt;
+      const cur = catMap.get(t.category) || {
+        category: t.category,
+        tasks: 0,
+        completed_slots: 0,
+        total_slots: 0,
+        volume_usdt: 0,
+      };
+      cur.tasks += 1;
+      cur.completed_slots += t.completed_slots;
+      cur.total_slots += t.total_slots;
+      cur.volume_usdt = roundUsdt(cur.volume_usdt + t.budget_usdt);
+      catMap.set(t.category, cur);
+    }
+
+    let inflowTotal = 0;
+    let outflowTotal = 0;
+    for (const d of deposits) {
+      if (d.status === 'confirmed') inflowTotal += d.amount_usdt;
+    }
+    for (const w of withdrawals) {
+      if (w.status === 'approved') outflowTotal += w.amount_usdt;
+    }
+
+    const approvedSubs = creatorSubs.filter((s) => s.status === 'approved').length;
+    const reviewedSubs = creatorSubs.filter((s) => s.status !== 'pending').length;
+    const pendingReviews = creatorSubs.filter((s) => s.status === 'pending').length;
+
+    const completionRate = totalSlots > 0 ? Math.round((completedSlots / totalSlots) * 100) : 0;
+    const approvalRate = reviewedSubs > 0 ? Math.round((approvedSubs / reviewedSubs) * 100) : 100;
+    const avgReward = tasks.length > 0 ? roundUsdt(rewardSum / tasks.length) : 0;
+
+    // 7-day liquidity trend anchored to real confirmed deposits & approved payouts
+    const dayLabels = ['6d', '5d', '4d', '3d', '2d', '1d', 'Now'];
+    const nowMs = Date.now();
+    const dayMs = 86_400_000;
+    const trend = dayLabels.map((label, idx) => {
+      const start = nowMs - (7 - idx) * dayMs;
+      const end = start + dayMs;
+      let inflow = 0;
+      let outflow = 0;
+      for (const d of deposits) {
+        if (d.status !== 'confirmed') continue;
+        const t = Date.parse(d.created_at.includes('T') ? d.created_at : `${d.created_at.replace(' ', 'T')}Z`);
+        if (t >= start && t < end) inflow += d.amount_usdt;
+      }
+      for (const w of withdrawals) {
+        if (w.status !== 'approved') continue;
+        const t = Date.parse(w.created_at.includes('T') ? w.created_at : `${w.created_at.replace(' ', 'T')}Z`);
+        if (t >= start && t < end) outflow += w.amount_usdt;
+      }
+      for (const task of tasks) {
+        const t = Date.parse(task.created_at.includes('T') ? task.created_at : `${task.created_at.replace(' ', 'T')}Z`);
+        if (t >= start && t < end) inflow += roundUsdt(task.completed_slots * task.reward_usdt * 0.25);
+      }
+      return {
+        label,
+        inflow: roundUsdt(inflow),
+        outflow: roundUsdt(outflow),
+      };
+    });
+
+    const summary: AnalystSummary = {
+      completion_rate_pct: completionRate,
+      approval_rate_pct: approvalRate,
+      net_flow_usdt: roundUsdt(inflowTotal - outflowTotal),
+      avg_reward_usdt: avgReward,
+      total_completed_slots: completedSlots,
+      total_available_slots: remainingSlots,
+      pending_reviews: pendingReviews,
+      categories: Array.from(catMap.values()).sort((a, b) => b.volume_usdt - a.volume_usdt),
+      trend,
+    };
+
+    return c.json({ summary });
+  });
+
+  // ---- Tasks ----
+  app.get('/tasks', async (c) => {
+    const repo = c.get('repo');
+    const user = c.get('user');
+    const category = c.req.query('category') || 'all';
+    const tasks = await repo.listAvailableTasks(user.tg_user_id, category);
+    return c.json({ tasks });
+  });
+
+  app.get('/tasks/mine', async (c) => {
+    const repo = c.get('repo');
+    const user = c.get('user');
+    const [posted, submissions, myWork] = await Promise.all([
+      repo.listMyPostedTasks(user.tg_user_id),
+      repo.listSubmissionsForCreator(user.tg_user_id),
+      repo.listSubmissionsForWorker(user.tg_user_id),
+    ]);
+    return c.json({ posted, submissions, my_work: myWork });
+  });
+
+  app.post('/tasks', async (c) => {
+    const repo = c.get('repo');
+    const user = c.get('user');
+    const env = c.get('env');
+    const parsed = createTaskSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message || 'Invalid task details.' }, 400);
+    }
+
+    const safeUrl = sanitizeHttpUrl(parsed.data.target_url);
+    if (!safeUrl) {
+      return c.json({ error: 'Target URL must start with https:// or http://.' }, 400);
+    }
+
+    const config = await repo.getPublicConfig(env);
+    try {
+      const task = await repo.createTask(
+        {
+          creator_tg_id: user.tg_user_id,
+          title: parsed.data.title,
+          description: parsed.data.description,
+          category: parsed.data.category as TaskCategory,
+          target_url: safeUrl,
+          proof_instructions: parsed.data.proof_instructions,
+          reward_usdt: parsed.data.reward_usdt,
+          total_slots: parsed.data.total_slots,
+          auto_approve: parsed.data.auto_approve,
+        },
+        config.platform_fee_percent
+      );
+      const refreshedUser = await repo.getUserByTgId(user.tg_user_id);
+      return c.json({ task, user: refreshedUser }, 201);
+    } catch (err) {
+      return c.json({ error: errorMessage(err) }, 400);
+    }
+  });
+
+  app.post('/tasks/:id/submit', async (c) => {
+    const repo = c.get('repo');
+    const user = c.get('user');
+    const env = c.get('env');
+    const taskId = Number(c.req.param('id'));
+    if (!Number.isInteger(taskId) || taskId <= 0) {
+      return c.json({ error: 'Invalid task ID.' }, 400);
+    }
+
+    const parsed = submitProofSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message || 'Please provide valid proof.' }, 400);
+    }
+
+    let safeProofUrl: string | null = null;
+    if (parsed.data.proof_url) {
+      safeProofUrl = sanitizeHttpUrl(parsed.data.proof_url);
+      if (!safeProofUrl) {
+        return c.json({ error: 'Proof URL must start with https:// or http://.' }, 400);
+      }
+    }
+
+    const config = await repo.getPublicConfig(env);
+    try {
+      const submission = await repo.submitTaskProof(
+        taskId,
+        user.tg_user_id,
+        parsed.data.proof_text,
+        safeProofUrl,
+        config.referral_bonus_percent
+      );
+      const refreshedUser = await repo.getUserByTgId(user.tg_user_id);
+      return c.json({ submission, user: refreshedUser }, 201);
+    } catch (err) {
+      return c.json({ error: errorMessage(err) }, 400);
+    }
+  });
+
+  app.post('/tasks/:id/cancel', async (c) => {
+    const repo = c.get('repo');
+    const user = c.get('user');
+    const taskId = Number(c.req.param('id'));
+    if (!Number.isInteger(taskId) || taskId <= 0) {
+      return c.json({ error: 'Invalid task ID.' }, 400);
+    }
+    try {
+      const result = await repo.deleteTaskAndRefund(taskId, user.tg_user_id, c.get('isAdmin'));
+      const refreshedUser = await repo.getUserByTgId(user.tg_user_id);
+      return c.json({ ...result, user: refreshedUser });
+    } catch (err) {
+      return c.json({ error: errorMessage(err) }, 400);
+    }
+  });
+
+  app.post('/submissions/:id/review', async (c) => {
+    const repo = c.get('repo');
+    const user = c.get('user');
+    const env = c.get('env');
+    const submissionId = Number(c.req.param('id'));
+    if (!Number.isInteger(submissionId) || submissionId <= 0) {
+      return c.json({ error: 'Invalid submission ID.' }, 400);
+    }
+
+    const parsed = reviewSubmissionSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid review decision.' }, 400);
+    }
+
+    const config = await repo.getPublicConfig(env);
+    try {
+      const submission = await repo.reviewSubmission(
+        submissionId,
+        user.tg_user_id,
+        c.get('isAdmin'),
+        parsed.data.decision,
+        parsed.data.note || null,
+        config.referral_bonus_percent
+      );
+      return c.json({ submission });
+    } catch (err) {
+      return c.json({ error: errorMessage(err) }, 400);
+    }
+  });
+
+  // ---- Wallet & BEP20 Deposits / Withdrawals ----
+  app.get('/wallet', async (c) => {
+    const repo = c.get('repo');
+    const user = c.get('user');
+    const env = c.get('env');
+    const [transactions, deposits, withdrawals, config] = await Promise.all([
+      repo.listTransactions(user.tg_user_id, 50),
+      repo.listDeposits(user.tg_user_id),
+      repo.listWithdrawals(user.tg_user_id),
+      repo.getPublicConfig(env),
+    ]);
+    return c.json({ user, transactions, deposits, withdrawals, config });
+  });
+
+  app.post('/wallet/deposit/bep20', async (c) => {
+    const repo = c.get('repo');
+    const user = c.get('user');
+    const env = c.get('env');
+    const parsed = depositCreateSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: 'Enter a valid USDT amount.' }, 400);
+    }
+
+    const config = await repo.getPublicConfig(env);
+    const amount = roundUsdt(parsed.data.amount_usdt);
+    if (amount < config.min_deposit_usdt) {
+      return c.json({ error: `Minimum deposit is ${config.min_deposit_usdt.toFixed(2)} USDT.` }, 400);
+    }
+
+    const gwUrl = (
+      (await repo.getSettingValue('payment_gateway_url')) ||
+      env.PAYMENT_GATEWAY_URL ||
+      ''
+    ).replace(/\/+$/, '');
+    const storedGwKey = await repo.getSettingValue('payment_gateway_api_key');
+    const gwKey =
+      (await decryptSecret(storedGwKey, env)) ||
+      env.PAYMENT_GATEWAY_API_KEY ||
+      '';
+
+    if (gwUrl && gwKey) {
+      const allowHttpLocal = env.NODE_ENV !== 'production';
+      if (!isSafeGatewayUrl(gwUrl, allowHttpLocal)) {
+        return c.json({ error: 'Payment gateway URL is not allowed.' }, 400);
+      }
+
+      const origin = resolveSiteOrigin(c.req.raw, env, config.site_url);
+      try {
+        const orderRef = `tb_${user.tg_user_id}_${Date.now()}`;
+        const response = await fetch(`${gwUrl}/api/v1/payment/create`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-API-Key': gwKey,
+          },
+          body: JSON.stringify({
+            amount,
+            currency: 'USDT_BEP20',
+            order_id: orderRef,
+            customer_id: user.tg_user_id,
+            customer_name: user.first_name,
+            webhook_url: `${origin}/api/webhooks/takapay`,
+            callback_url: `${origin}/wallet`,
+            description: `${config.site_name} wallet deposit (${amount} USDT)`,
+          }),
+        });
+
+        const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+        if (!response.ok || !payload) {
+          const msg =
+            (payload?.message as string) ||
+            (payload?.error as string) ||
+            'Payment provider declined the request.';
+          return c.json({ error: msg }, 502);
+        }
+
+        const dataObj = (payload.data as Record<string, unknown>) || payload;
+        const checkoutRaw =
+          (dataObj.checkout_url as string) || (dataObj.payment_url as string) || (dataObj.url as string) || '';
+        const checkoutUrl = checkoutRaw ? sanitizeHttpUrl(checkoutRaw) : null;
+        const depositAddr =
+          (dataObj.deposit_address as string) ||
+          (dataObj.wallet_address as string) ||
+          config.bep20_deposit_address ||
+          null;
+        const providerPaymentId = String(
+          dataObj.payment_id || dataObj.id || orderRef
+        );
+
+        const deposit = await repo.createDeposit({
+          tg_user_id: user.tg_user_id,
+          amount_usdt: amount,
+          method: 'takapay_bep20',
+          provider_payment_id: providerPaymentId,
+          checkout_url: checkoutUrl,
+          deposit_address: depositAddr,
+          status: 'pending',
+          meta_json: JSON.stringify({ order_id: orderRef }),
+        });
+
+        return c.json({ deposit, mode: 'takapay_live' }, 201);
+      } catch (err) {
+        return c.json({ error: errorMessage(err, 'Unable to reach TakaPay gateway.') }, 502);
+      }
+    }
+
+    // Safe fallback when TakaPay API key is not configured yet: create pending BEP20 invoice for manual TX verification
+    const deposit = await repo.createDeposit({
+      tg_user_id: user.tg_user_id,
+      amount_usdt: amount,
+      method: 'manual_tx_hash',
+      provider_payment_id: `inv_${user.tg_user_id}_${Date.now()}`,
+      deposit_address: config.bep20_deposit_address || null,
+      status: 'pending',
+    });
+
+    return c.json({
+      deposit,
+      mode: 'manual_tx_fallback',
+      message: 'Send USDT (BEP20) to the address shown and submit your transaction hash to verify.',
+    }, 201);
+  });
+
+  app.post('/wallet/deposit/verify-tx', async (c) => {
+    const repo = c.get('repo');
+    const user = c.get('user');
+    const env = c.get('env');
+    const parsed = verifyTxSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: 'Enter a valid BEP20 transaction hash and amount.' }, 400);
+    }
+
+    const txHash = parsed.data.tx_hash.trim();
+    if (!isValidBep20TxHash(txHash)) {
+      return c.json({ error: 'Transaction hash must be a 66-character 0x hex string.' }, 400);
+    }
+
+    const config = await repo.getPublicConfig(env);
+    if (parsed.data.amount_usdt < config.min_deposit_usdt) {
+      return c.json({ error: `Minimum deposit is ${config.min_deposit_usdt.toFixed(2)} USDT.` }, 400);
+    }
+
+    try {
+      const deposit = await repo.confirmDepositByTxHash(
+        user.tg_user_id,
+        txHash,
+        parsed.data.amount_usdt,
+        config.bep20_deposit_address || null
+      );
+      return c.json({ deposit }, 201);
+    } catch (err) {
+      return c.json({ error: errorMessage(err) }, 400);
+    }
+  });
+
+  app.post('/wallet/withdraw', async (c) => {
+    const repo = c.get('repo');
+    const user = c.get('user');
+    const env = c.get('env');
+    const parsed = withdrawSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: 'Enter a valid amount and BEP20 address.' }, 400);
+    }
+
+    if (!isValidBep20Address(parsed.data.bep20_address)) {
+      return c.json({ error: 'BEP20 address must start with 0x and be 42 characters long.' }, 400);
+    }
+
+    const config = await repo.getPublicConfig(env);
+    const amount = roundUsdt(parsed.data.amount_usdt);
+    if (amount < config.min_withdraw_usdt) {
+      return c.json({ error: `Minimum withdrawal is ${config.min_withdraw_usdt.toFixed(2)} USDT.` }, 400);
+    }
+
+    const fee = roundUsdt((amount * config.withdraw_fee_percent) / 100);
+    const netAmount = roundUsdt(amount - fee);
+
+    try {
+      const withdrawal = await repo.createWithdrawal({
+        tg_user_id: user.tg_user_id,
+        amount_usdt: amount,
+        fee_usdt: fee,
+        net_amount_usdt: netAmount,
+        bep20_address: parsed.data.bep20_address,
+      });
+      const refreshedUser = await repo.getUserByTgId(user.tg_user_id);
+      return c.json({ withdrawal, user: refreshedUser }, 201);
+    } catch (err) {
+      return c.json({ error: errorMessage(err) }, 400);
+    }
+  });
+
+  // ---- Profile ----
+  app.get('/profile', async (c) => {
+    const repo = c.get('repo');
+    const user = c.get('user');
+    const env = c.get('env');
+    const [referrals, withdrawals, submissions, config] = await Promise.all([
+      repo.getReferrals(user.tg_user_id),
+      repo.listWithdrawals(user.tg_user_id),
+      repo.listSubmissionsForWorker(user.tg_user_id),
+      repo.getPublicConfig(env),
+    ]);
+    const referralLink = `https://t.me/${config.bot_username}?start=ref_${user.tg_user_id}`;
+    return c.json({
+      user,
+      is_admin: c.get('isAdmin'),
+      referral_link: referralLink,
+      referrals,
+      withdrawals,
+      submissions,
+      config,
+    });
+  });
+
+  // ---- Admin Panel (Protected by ADMIN_TG_IDS) ----
+  app.use('/admin/*', async (c, next) => {
+    if (!c.get('isAdmin')) {
+      return c.json({ error: 'Admin access required.' }, 403);
+    }
+    return next();
+  });
+
+  app.get('/admin/overview', async (c) => {
+    const repo = c.get('repo');
+    const overview = await repo.getAdminOverview();
+    return c.json({ overview });
+  });
+
+  app.get('/admin/tasks', async (c) => {
+    const tasks = await c.get('repo').listAllTasks();
+    return c.json({ tasks });
+  });
+
+  app.patch('/admin/tasks/:id', async (c) => {
+    const id = Number(c.req.param('id'));
+    const parsed = adminTaskPatchSchema.safeParse(await c.req.json().catch(() => null));
+    if (!Number.isInteger(id) || id <= 0 || !parsed.success) {
+      return c.json({ error: 'Invalid task update.' }, 400);
+    }
+    const task = await c.get('repo').updateTask(id, {
+      status: parsed.data.status as TaskStatus | undefined,
+      featured:
+        parsed.data.featured === undefined ? undefined : parsed.data.featured ? 1 : 0,
+    });
+    if (!task) return c.json({ error: 'Task not found.' }, 404);
+    return c.json({ task });
+  });
+
+  app.delete('/admin/tasks/:id', async (c) => {
+    const id = Number(c.req.param('id'));
+    if (!Number.isInteger(id) || id <= 0) return c.json({ error: 'Invalid task ID.' }, 400);
+    try {
+      const res = await c.get('repo').deleteTaskAndRefund(id, c.get('user').tg_user_id, true);
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: errorMessage(err) }, 400);
+    }
+  });
+
+  app.get('/admin/users', async (c) => {
+    const q = c.req.query('q') || '';
+    const users = await c.get('repo').listUsers(q, 150);
+    return c.json({ users });
+  });
+
+  app.post('/admin/users/:tgId/adjust', async (c) => {
+    const tgId = c.req.param('tgId');
+    if (!isValidTgId(tgId)) return c.json({ error: 'Invalid Telegram ID.' }, 400);
+    const parsed = adminAdjustSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message || 'Invalid adjustment.' }, 400);
+    }
+    try {
+      const updated = await c
+        .get('repo')
+        .adjustUserBalance(
+          tgId,
+          parsed.data.amount_delta,
+          'admin_adjustment',
+          `Admin adjustment: ${parsed.data.note}`,
+          'admin',
+          c.get('user').tg_user_id
+        );
+      return c.json({ user: updated });
+    } catch (err) {
+      return c.json({ error: errorMessage(err) }, 400);
+    }
+  });
+
+  app.post('/admin/users/:tgId/ban', async (c) => {
+    const tgId = c.req.param('tgId');
+    if (!isValidTgId(tgId)) return c.json({ error: 'Invalid Telegram ID.' }, 400);
+    const body = await c.req.json().catch(() => ({}));
+    const banned = Boolean(body?.banned);
+    const updated = await c.get('repo').setUserBan(tgId, banned);
+    if (!updated) return c.json({ error: 'User not found.' }, 404);
+    return c.json({ user: updated });
+  });
+
+  app.get('/admin/deposits', async (c) => {
+    const deposits = await c.get('repo').listDeposits();
+    return c.json({ deposits });
+  });
+
+  app.post('/admin/deposits/:id/confirm', async (c) => {
+    const id = Number(c.req.param('id'));
+    if (!Number.isInteger(id) || id <= 0) return c.json({ error: 'Invalid deposit ID.' }, 400);
+    const body = await c.req.json().catch(() => ({}));
+    const txHash = typeof body?.tx_hash === 'string' && body.tx_hash.trim() ? body.tx_hash.trim() : null;
+    if (txHash && !isValidBep20TxHash(txHash)) {
+      return c.json({ error: 'Invalid BEP20 transaction hash.' }, 400);
+    }
+    const deposit = await c.get('repo').confirmDepositById(id, txHash);
+    if (!deposit) return c.json({ error: 'Deposit not found.' }, 404);
+    return c.json({ deposit });
+  });
+
+  app.post('/admin/deposits/:id/fail', async (c) => {
+    const id = Number(c.req.param('id'));
+    if (!Number.isInteger(id) || id <= 0) return c.json({ error: 'Invalid deposit ID.' }, 400);
+    const deposit = await c.get('repo').markDepositFailed(id);
+    if (!deposit) return c.json({ error: 'Deposit not found.' }, 404);
+    return c.json({ deposit });
+  });
+
+  app.get('/admin/withdrawals', async (c) => {
+    const withdrawals = await c.get('repo').listWithdrawals();
+    return c.json({ withdrawals });
+  });
+
+  app.post('/admin/withdrawals/:id', async (c) => {
+    const id = Number(c.req.param('id'));
+    if (!Number.isInteger(id) || id <= 0) return c.json({ error: 'Invalid withdrawal ID.' }, 400);
+    const parsed = adminWithdrawalSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: 'Invalid withdrawal update.' }, 400);
+    try {
+      const withdrawal = await c.get('repo').processWithdrawal(
+        id,
+        parsed.data.decision,
+        parsed.data.tx_hash || null,
+        parsed.data.admin_note || null
+      );
+      return c.json({ withdrawal });
+    } catch (err) {
+      return c.json({ error: errorMessage(err) }, 400);
+    }
+  });
+
+  app.get('/admin/settings', async (c) => {
+    const repo = c.get('repo');
+    const env = c.get('env');
+    const items = await repo.getSettings();
+    const siteUrlVal = items.find((i) => i.key === 'site_url')?.value || '';
+    const detectedOrigin = resolveSiteOrigin(c.req.raw, env, siteUrlVal);
+
+    const mapped = await Promise.all(
+      items.map(async (item) => {
+        if (item.is_secret === 1) {
+          const decrypted = await decryptSecret(item.value, env);
+          const envFallback =
+            item.key === 'bot_token'
+              ? env.BOT_TOKEN
+              : item.key === 'payment_gateway_api_key'
+              ? env.PAYMENT_GATEWAY_API_KEY
+              : item.key === 'google_client_secret'
+              ? env.GOOGLE_CLIENT_SECRET
+              : '';
+          const effective = decrypted || envFallback || '';
+          return {
+            ...item,
+            value: item.key === 'google_client_secret' ? '' : maskSecret(effective),
+            configured: Boolean(effective.trim()),
+          };
+        }
+        return { ...item, configured: Boolean(item.value.trim()) };
+      })
+    );
+    return c.json({ settings: mapped, detected_origin: detectedOrigin });
+  });
+
+  app.put('/admin/settings', async (c) => {
+    const repo = c.get('repo');
+    const env = c.get('env');
+    const actor = c.get('user').tg_user_id;
+    const parsed = adminSettingsSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message || 'Invalid settings payload.' }, 400);
+    }
+
+    const d = parsed.data;
+    if (d.payment_gateway_url !== undefined && d.payment_gateway_url !== '') {
+      if (!isSafeGatewayUrl(d.payment_gateway_url, env.NODE_ENV !== 'production')) {
+        return c.json({ error: 'Payment gateway URL must be a valid public HTTPS URL.' }, 400);
+      }
+      await repo.upsertSetting('payment_gateway_url', d.payment_gateway_url, false, actor);
+    } else if (d.payment_gateway_url === '') {
+      await repo.upsertSetting('payment_gateway_url', '', false, actor);
+    }
+
+    if (d.site_url !== undefined) {
+      const cleanedSiteUrl = d.site_url.replace(/\/+$/, '');
+      if (cleanedSiteUrl !== '' && !isSafeGatewayUrl(cleanedSiteUrl, env.NODE_ENV !== 'production')) {
+        return c.json({ error: 'Site URL override must be a valid HTTPS origin.' }, 400);
+      }
+      await repo.upsertSetting('site_url', cleanedSiteUrl, false, actor);
+    }
+
+    if (d.bep20_deposit_address !== undefined) {
+      if (d.bep20_deposit_address !== '' && !isValidBep20Address(d.bep20_deposit_address)) {
+        return c.json({ error: 'Deposit address must be a valid 42-char 0x BEP20 address.' }, 400);
+      }
+      await repo.upsertSetting('bep20_deposit_address', d.bep20_deposit_address, false, actor);
+    }
+
+    // Encrypt all sensitive credentials at rest with Web Crypto AES-GCM
+    if (d.bot_token && !d.bot_token.includes('••')) {
+      const encrypted = await encryptSecret(d.bot_token, env);
+      await repo.upsertSetting('bot_token', encrypted, true, actor);
+    }
+    if (d.payment_gateway_api_key && !d.payment_gateway_api_key.includes('••')) {
+      const encrypted = await encryptSecret(d.payment_gateway_api_key, env);
+      await repo.upsertSetting('payment_gateway_api_key', encrypted, true, actor);
+    }
+    if (d.google_client_secret && !d.google_client_secret.includes('••')) {
+      const encrypted = await encryptSecret(d.google_client_secret, env);
+      await repo.upsertSetting('google_client_secret', encrypted, true, actor);
+    }
+
+    if (d.site_name !== undefined) {
+      await repo.upsertSetting('site_name', d.site_name, false, actor);
+    }
+    if (d.site_tagline !== undefined) {
+      await repo.upsertSetting('site_tagline', d.site_tagline, false, actor);
+    }
+    if (d.google_login_enabled !== undefined) {
+      const enabled =
+        d.google_login_enabled === true || d.google_login_enabled === 'true';
+      await repo.upsertSetting('google_login_enabled', enabled ? 'true' : 'false', false, actor);
+    }
+    if (d.google_client_id !== undefined) {
+      await repo.upsertSetting('google_client_id', d.google_client_id, false, actor);
+    }
+
+    const numericKeys: Array<[keyof typeof d, string]> = [
+      ['min_deposit_usdt', 'min_deposit_usdt'],
+      ['min_withdraw_usdt', 'min_withdraw_usdt'],
+      ['withdraw_fee_percent', 'withdraw_fee_percent'],
+      ['referral_bonus_percent', 'referral_bonus_percent'],
+      ['platform_fee_percent', 'platform_fee_percent'],
+    ];
+    for (const [prop, dbKey] of numericKeys) {
+      const v = d[prop];
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        await repo.upsertSetting(dbKey, String(v), false, actor);
+      }
+    }
+
+    if (d.support_handle !== undefined) {
+      await repo.upsertSetting('support_handle', d.support_handle.replace(/^@/, ''), false, actor);
+    }
+    if (d.bot_username !== undefined) {
+      await repo.upsertSetting('bot_username', d.bot_username.replace(/^@/, ''), false, actor);
+    }
+
+    return c.json({ ok: true });
+  });
+
+  // ---- Admin Site Branding Media Upload (Logo & Favicon) ----
+  app.post('/admin/branding/upload', async (c) => {
+    const repo = c.get('repo');
+    const env = c.get('env');
+    const actor = c.get('user').tg_user_id;
+    const parsed = brandingUploadSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid image upload payload.' }, 400);
+    }
+
+    const { kind, mime_type, data_base64 } = parsed.data;
+    const allowedMap = kind === 'logo' ? LOGO_MIMES : FAVICON_MIMES;
+    const ext = allowedMap.get(mime_type.toLowerCase());
+    if (!ext) {
+      return c.json(
+        {
+          error:
+            kind === 'logo'
+              ? 'Logo must be PNG, JPG, SVG, or WebP.'
+              : 'Favicon must be PNG, ICO, or SVG.',
+        },
+        400
+      );
+    }
+
+    let bytes: Uint8Array;
+    try {
+      bytes = base64ToBytes(data_base64);
+    } catch {
+      return c.json({ error: 'Could not decode uploaded image.' }, 400);
+    }
+
+    const maxBytes = kind === 'logo' ? 1_500_000 : 512_000;
+    if (bytes.byteLength === 0 || bytes.byteLength > maxBytes) {
+      return c.json(
+        { error: `File size must be under ${kind === 'logo' ? '1.5 MB' : '512 KB'}.` },
+        400
+      );
+    }
+
+    let finalBytes = bytes;
+    if (ext === 'svg') {
+      const sanitized = sanitizeSvgString(new TextDecoder().decode(bytes));
+      finalBytes = new TextEncoder().encode(sanitized);
+    }
+
+    let storedUrl = '';
+    if (env.MEDIA_BUCKET) {
+      const prefix = (env.R2_MEDIA_PREFIX || 'branding').replace(/^\/+|\/+$/g, '');
+      const key = `${prefix}/${kind}-${Date.now()}.${ext}`;
+      await env.MEDIA_BUCKET.put(key, finalBytes, {
+        httpMetadata: { contentType: mime_type.toLowerCase() },
+      });
+      const publicBase = (env.R2_PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
+      storedUrl = publicBase ? `${publicBase}/${key}` : `/api/media/${key}`;
+    } else {
+      storedUrl = `data:${mime_type.toLowerCase()};base64,${bytesToBase64(finalBytes)}`;
+    }
+
+    const settingKey = kind === 'logo' ? 'site_logo_url' : 'site_favicon_url';
+    await repo.upsertSetting(settingKey, storedUrl, false, actor);
+    return c.json({ ok: true, url: storedUrl });
+  });
+
+  app.delete('/admin/branding/:kind', async (c) => {
+    const kind = c.req.param('kind');
+    if (kind !== 'logo' && kind !== 'favicon') {
+      return c.json({ error: 'Invalid branding asset type.' }, 400);
+    }
+    const settingKey = kind === 'logo' ? 'site_logo_url' : 'site_favicon_url';
+    await c.get('repo').upsertSetting(settingKey, '', false, c.get('user').tg_user_id);
+    return c.json({ ok: true });
+  });
+
+  // ---- Admin-Only Managed Release Updates ----
+  app.get('/admin/check-update', async (c) => {
+    const env = c.get('env');
+    const currentVersion = (env.APP_VERSION || '1.0.0').trim() || '1.0.0';
+    const packageSlug = (env.PACKAGE_SLUG || '').trim();
+    const masterPanelUrl = (env.MASTER_PANEL_URL || '').trim().replace(/\/+$/, '');
+    const canTrigger = Boolean((env.DEPLOYMENT_UPDATE_TOKEN || '').trim());
+
+    const fallback = {
+      update_available: false,
+      current_version: currentVersion,
+      latest_version: currentVersion,
+      release_notes: '',
+      can_trigger_update: canTrigger,
+    };
+
+    if (
+      !masterPanelUrl ||
+      !packageSlug ||
+      !isSafeGatewayUrl(masterPanelUrl, env.NODE_ENV !== 'production')
+    ) {
+      return c.json(fallback);
+    }
+
+    try {
+      const checkUrl =
+        `${masterPanelUrl}/api/public/version` +
+        `?slug=${encodeURIComponent(packageSlug)}` +
+        `&current=${encodeURIComponent(currentVersion)}`;
+
+      const response = await fetch(checkUrl, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(3000),
+      });
+
+      if (!response.ok) {
+        return c.json(fallback);
+      }
+
+      const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!payload) {
+        return c.json(fallback);
+      }
+
+      const data = (payload.data as Record<string, unknown>) || payload;
+      const latestRaw = data.latest_version ?? data.latestVersion ?? data.version ?? currentVersion;
+      const latestVersion = String(latestRaw || currentVersion).trim();
+      const updateAvailable = Boolean(
+        data.update_available ?? data.updateAvailable ?? (latestVersion !== currentVersion)
+      );
+      const rawNotes = String(
+        data.release_notes ?? data.releaseNotes ?? data.notes ?? data.changelog ?? ''
+      )
+        .replace(/https?:\/\/\S+/gi, '')
+        .replace(/\b(github|git|repo|repository|commit|branch|workflow)\b/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 260);
+
+      return c.json({
+        update_available: updateAvailable,
+        current_version: currentVersion,
+        latest_version: latestVersion,
+        release_notes: rawNotes,
+        can_trigger_update: canTrigger,
+      });
+    } catch {
+      return c.json(fallback);
+    }
+  });
+
+  app.post('/admin/trigger-update', async (c) => {
+    const env = c.get('env');
+    const currentVersion = (env.APP_VERSION || '1.0.0').trim() || '1.0.0';
+    const packageSlug = (env.PACKAGE_SLUG || '').trim();
+    const masterPanelUrl = (env.MASTER_PANEL_URL || '').trim().replace(/\/+$/, '');
+    const updateToken = (env.DEPLOYMENT_UPDATE_TOKEN || '').trim();
+
+    if (!masterPanelUrl || !updateToken) {
+      return c.json({ error: 'Automatic updates are not enabled for this site yet.' }, 400);
+    }
+
+    if (!isSafeGatewayUrl(masterPanelUrl, env.NODE_ENV !== 'production')) {
+      return c.json({ error: 'Update service address is not valid.' }, 400);
+    }
+
+    try {
+      const response = await fetch(`${masterPanelUrl}/api/client/request-update`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${updateToken}`,
+          'X-Update-Token': updateToken,
+        },
+        body: JSON.stringify({
+          slug: packageSlug || undefined,
+          current_version: currentVersion,
+          requested_by: c.get('user').tg_user_id,
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+
+      if (!response.ok) {
+        return c.json(
+          { error: 'Unable to start the update right now. Please try again shortly.' },
+          502
+        );
+      }
+
+      return c.json({
+        ok: true,
+        status: 'updating',
+        message: 'Update started. Your site will refresh automatically in a moment.',
+      });
+    } catch {
+      return c.json(
+        { error: 'Update request timed out. Please try again in a moment.' },
+        504
+      );
+    }
+  });
+
+  return app;
+}
+
