@@ -48,6 +48,7 @@ R2_MEDIA_PREFIX = "branding"
 
 # Secrets — ALWAYS set via `wrangler secret put <KEY>`, never commit plaintext values:
 # npx wrangler secret put BOT_TOKEN
+# npx wrangler secret put ADMIN_PASSWORD
 # npx wrangler secret put PAYMENT_GATEWAY_API_KEY
 # npx wrangler secret put BEP20_DEPOSIT_ADDRESS
 # npx wrangler secret put DEPLOYMENT_UPDATE_TOKEN

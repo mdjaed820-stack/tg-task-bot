@@ -5,6 +5,8 @@ export type TaskCategory =
   | 'app_action'
   | 'other';
 
+export type TaskVerificationType = 'auto_join' | 'view_redirect' | 'manual_ss';
+
 export type TaskStatus = 'active' | 'paused' | 'completed' | 'cancelled';
 export type SubmissionStatus = 'pending' | 'approved' | 'rejected';
 export type DepositStatus = 'pending' | 'confirmed' | 'failed' | 'expired';
@@ -51,6 +53,8 @@ export interface TaskRecord {
   title: string;
   description: string;
   category: TaskCategory;
+  task_type: TaskVerificationType;
+  chat_id?: string | null;
   target_url: string;
   proof_instructions: string;
   reward_usdt: number;
@@ -76,6 +80,7 @@ export interface TaskSubmissionRecord {
   creator_tg_id: string;
   proof_text: string;
   proof_url: string | null;
+  proof_image_base64?: string | null;
   reward_usdt: number;
   status: SubmissionStatus;
   review_note: string | null;
@@ -84,6 +89,7 @@ export interface TaskSubmissionRecord {
   updated_at: string;
   task_title?: string;
   task_category?: TaskCategory;
+  task_type?: TaskVerificationType;
   worker_name?: string;
   worker_username?: string | null;
 }
@@ -164,6 +170,7 @@ export interface AppConfigPublic {
   detected_origin?: string;
   google_login_enabled: boolean;
   google_configured: boolean;
+  bot_webhook_connected?: boolean;
 }
 
 export interface AuthSessionResponse {
@@ -177,6 +184,7 @@ export interface AuthSessionResponse {
 export interface AdminOverview {
   total_users: number;
   active_tasks: number;
+  pending_submissions: number;
   pending_withdrawals: number;
   pending_deposits: number;
   total_deposits_usdt: number;
@@ -220,10 +228,16 @@ export interface AnalystSummary {
 
 export const CATEGORY_LABELS: Record<TaskCategory, string> = {
   telegram_join: 'Telegram Channel',
-  visit_link: 'Visit Link',
+  visit_link: 'Visit Post / Link',
   follow_social: 'Follow Social',
   app_action: 'App Action',
   other: 'Custom Task',
+};
+
+export const TASK_TYPE_LABELS: Record<TaskVerificationType, string> = {
+  auto_join: 'Auto Verify Join',
+  view_redirect: 'Post View Redirect',
+  manual_ss: 'Manual Screenshot',
 };
 
 export function formatUsdt(value: number, decimals = 2): string {

@@ -22,14 +22,178 @@ import type {
   GoogleProfileInput,
   TaskBotEnv,
   TaskBotRepository,
+  UpdateTaskPatch,
 } from './types';
 
-// Pure parameterized Cloudflare D1 repository.
-// Matches migrations/0001_init.sql — ZERO runtime DDL statements.
+const SCHEMA_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tg_user_id TEXT NOT NULL UNIQUE,
+    username TEXT,
+    first_name TEXT NOT NULL,
+    last_name TEXT,
+    photo_url TEXT,
+    wallet_balance REAL NOT NULL DEFAULT 0.0 CHECK (wallet_balance >= 0),
+    total_earned REAL NOT NULL DEFAULT 0.0,
+    total_spent REAL NOT NULL DEFAULT 0.0,
+    tasks_completed INTEGER NOT NULL DEFAULT 0,
+    tasks_posted INTEGER NOT NULL DEFAULT 0,
+    referred_by TEXT,
+    referral_earnings REAL NOT NULL DEFAULT 0.0,
+    referral_count INTEGER NOT NULL DEFAULT 0,
+    is_banned INTEGER NOT NULL DEFAULT 0,
+    email TEXT,
+    google_id TEXT,
+    auth_provider TEXT NOT NULL DEFAULT 'telegram',
+    last_seen_at TEXT NOT NULL DEFAULT (datetime('now')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
+  `CREATE TABLE IF NOT EXISTS tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    creator_tg_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL CHECK (category IN ('telegram_join', 'visit_link', 'follow_social', 'app_action', 'other')),
+    task_type TEXT NOT NULL DEFAULT 'manual_ss' CHECK (task_type IN ('auto_join', 'view_redirect', 'manual_ss')),
+    chat_id TEXT,
+    target_url TEXT NOT NULL,
+    proof_instructions TEXT NOT NULL,
+    reward_usdt REAL NOT NULL CHECK (reward_usdt > 0),
+    total_slots INTEGER NOT NULL CHECK (total_slots > 0),
+    remaining_slots INTEGER NOT NULL CHECK (remaining_slots >= 0),
+    completed_slots INTEGER NOT NULL DEFAULT 0,
+    budget_usdt REAL NOT NULL CHECK (budget_usdt > 0),
+    auto_approve INTEGER NOT NULL DEFAULT 0,
+    featured INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused', 'completed', 'cancelled')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (creator_tg_id) REFERENCES users(tg_user_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS task_submissions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL,
+    worker_tg_id TEXT NOT NULL,
+    creator_tg_id TEXT NOT NULL,
+    proof_text TEXT NOT NULL,
+    proof_url TEXT,
+    proof_image_base64 TEXT,
+    reward_usdt REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+    review_note TEXT,
+    reviewed_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(task_id, worker_tg_id),
+    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+    FOREIGN KEY (worker_tg_id) REFERENCES users(tg_user_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS task_clicks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL,
+    tg_user_id TEXT NOT NULL,
+    clicked_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(task_id, tg_user_id),
+    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+    FOREIGN KEY (tg_user_id) REFERENCES users(tg_user_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS deposits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tg_user_id TEXT NOT NULL,
+    amount_usdt REAL NOT NULL CHECK (amount_usdt > 0),
+    currency TEXT NOT NULL DEFAULT 'USDT_BEP20',
+    method TEXT NOT NULL CHECK (method IN ('takapay_bep20', 'manual_tx_hash')),
+    provider_payment_id TEXT UNIQUE,
+    checkout_url TEXT,
+    deposit_address TEXT,
+    tx_hash TEXT UNIQUE,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'failed', 'expired')),
+    meta_json TEXT,
+    confirmed_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (tg_user_id) REFERENCES users(tg_user_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS withdrawals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tg_user_id TEXT NOT NULL,
+    amount_usdt REAL NOT NULL CHECK (amount_usdt > 0),
+    fee_usdt REAL NOT NULL DEFAULT 0.0,
+    net_amount_usdt REAL NOT NULL CHECK (net_amount_usdt > 0),
+    bep20_address TEXT NOT NULL,
+    tx_hash TEXT,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+    admin_note TEXT,
+    processed_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (tg_user_id) REFERENCES users(tg_user_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS transactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tg_user_id TEXT NOT NULL,
+    type TEXT NOT NULL CHECK (type IN (
+      'deposit','withdraw_hold','withdraw_refund','task_escrow',
+      'task_refund','task_reward','referral_bonus','admin_adjustment'
+    )),
+    direction TEXT NOT NULL CHECK (direction IN ('credit', 'debit')),
+    amount_usdt REAL NOT NULL CHECK (amount_usdt > 0),
+    balance_after REAL NOT NULL,
+    reference_type TEXT,
+    reference_id TEXT,
+    description TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (tg_user_id) REFERENCES users(tg_user_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS used_bep20_txs (
+    tx_hash TEXT PRIMARY KEY,
+    tg_user_id TEXT NOT NULL,
+    deposit_id INTEGER,
+    amount_usdt REAL NOT NULL,
+    verified_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (tg_user_id) REFERENCES users(tg_user_id),
+    FOREIGN KEY (deposit_id) REFERENCES deposits(id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    is_secret INTEGER NOT NULL DEFAULT 0,
+    updated_by TEXT,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
+];
+
+const initializedDbs = new WeakSet<D1DatabaseLike>();
+
+// Pure parameterized Cloudflare D1 repository with safe idempotent schema bootstrap (zero mock data).
 export class D1TaskBotRepository implements TaskBotRepository {
   constructor(private readonly db: D1DatabaseLike) {}
 
+  private async ensureSchema(): Promise<void> {
+    if (initializedDbs.has(this.db)) return;
+    initializedDbs.add(this.db);
+    try {
+      const stmts = SCHEMA_STATEMENTS.map((sql) => this.db.prepare(sql));
+      await this.db.batch(stmts);
+      // Safe additive column migrations for pre-existing D1 databases
+      const alters = [
+        `ALTER TABLE tasks ADD COLUMN task_type TEXT NOT NULL DEFAULT 'manual_ss'`,
+        `ALTER TABLE tasks ADD COLUMN chat_id TEXT`,
+        `ALTER TABLE task_submissions ADD COLUMN proof_image_base64 TEXT`,
+      ];
+      for (const sql of alters) {
+        await this.db.prepare(sql).run().catch(() => {
+          // Column already exists
+        });
+      }
+    } catch {
+      // Allow queries to proceed if schema was already applied via wrangler migrations
+    }
+  }
+
   async upsertUser(authUser: TelegramAuthUser): Promise<UserRecord> {
+    await this.ensureSchema();
     const existing = await this.getUserByTgId(authUser.tg_user_id);
     if (existing) {
       await this.db
@@ -86,6 +250,7 @@ export class D1TaskBotRepository implements TaskBotRepository {
   }
 
   async upsertGoogleUser(profile: GoogleProfileInput): Promise<UserRecord> {
+    await this.ensureSchema();
     const emailNorm = profile.email.trim().toLowerCase();
     const existing = await this.db
       .prepare(`SELECT * FROM users WHERE google_id = ? OR LOWER(email) = ? LIMIT 1`)
@@ -136,6 +301,7 @@ export class D1TaskBotRepository implements TaskBotRepository {
   }
 
   async getUserByTgId(tgUserId: string): Promise<UserRecord | null> {
+    await this.ensureSchema();
     return this.db
       .prepare(`SELECT * FROM users WHERE tg_user_id = ? LIMIT 1`)
       .bind(tgUserId)
@@ -143,6 +309,7 @@ export class D1TaskBotRepository implements TaskBotRepository {
   }
 
   async listUsers(search?: string, limit = 100): Promise<UserRecord[]> {
+    await this.ensureSchema();
     const q = (search || '').trim();
     if (!q) {
       const { results } = await this.db
@@ -155,15 +322,16 @@ export class D1TaskBotRepository implements TaskBotRepository {
     const { results } = await this.db
       .prepare(
         `SELECT * FROM users
-         WHERE tg_user_id LIKE ? OR first_name LIKE ? OR COALESCE(username, '') LIKE ?
+         WHERE tg_user_id LIKE ? OR first_name LIKE ? OR COALESCE(username, '') LIKE ? OR COALESCE(email, '') LIKE ?
          ORDER BY created_at DESC LIMIT ?`
       )
-      .bind(pattern, pattern, pattern, limit)
+      .bind(pattern, pattern, pattern, pattern, limit)
       .all<UserRecord>();
     return results;
   }
 
   async getReferrals(tgUserId: string): Promise<UserRecord[]> {
+    await this.ensureSchema();
     const { results } = await this.db
       .prepare(`SELECT * FROM users WHERE referred_by = ? ORDER BY created_at DESC LIMIT 100`)
       .bind(tgUserId)
@@ -179,28 +347,27 @@ export class D1TaskBotRepository implements TaskBotRepository {
     refType?: string,
     refId?: string
   ): Promise<UserRecord> {
+    await this.ensureSchema();
     const user = await this.getUserByTgId(tgUserId);
     if (!user) throw new Error('User not found.');
     const delta = roundUsdt(deltaUsdt);
     const nextBalance = roundUsdt(user.wallet_balance + delta);
     if (nextBalance < 0) throw new Error('Insufficient wallet balance.');
 
-    const stmts = [];
     if (delta >= 0) {
-      stmts.push(
-        this.db
-          .prepare(
-            `UPDATE users
-               SET wallet_balance = ROUND(wallet_balance + ?, 4),
-                   total_earned = CASE WHEN ? IN ('task_reward', 'referral_bonus') THEN ROUND(total_earned + ?, 4) ELSE total_earned END,
-                   tasks_completed = CASE WHEN ? = 'task_reward' THEN tasks_completed + 1 ELSE tasks_completed END,
-                   referral_earnings = CASE WHEN ? = 'referral_bonus' THEN ROUND(referral_earnings + ?, 4) ELSE referral_earnings END,
-                   total_spent = CASE WHEN ? = 'task_refund' THEN MAX(0, ROUND(total_spent - ?, 4)) ELSE total_spent END,
-                   updated_at = datetime('now')
-             WHERE tg_user_id = ?`
-          )
-          .bind(delta, type, delta, type, type, delta, type, delta, tgUserId)
-      );
+      await this.db
+        .prepare(
+          `UPDATE users
+             SET wallet_balance = ROUND(wallet_balance + ?, 4),
+                 total_earned = CASE WHEN ? IN ('task_reward', 'referral_bonus') THEN ROUND(total_earned + ?, 4) ELSE total_earned END,
+                 tasks_completed = CASE WHEN ? = 'task_reward' THEN tasks_completed + 1 ELSE tasks_completed END,
+                 referral_earnings = CASE WHEN ? = 'referral_bonus' THEN ROUND(referral_earnings + ?, 4) ELSE referral_earnings END,
+                 total_spent = CASE WHEN ? = 'task_refund' THEN MAX(0, ROUND(total_spent - ?, 4)) ELSE total_spent END,
+                 updated_at = datetime('now')
+           WHERE tg_user_id = ?`
+        )
+        .bind(delta, type, delta, type, type, delta, type, delta, tgUserId)
+        .run();
     } else {
       const absDelta = Math.abs(delta);
       const result = await this.db
@@ -214,10 +381,6 @@ export class D1TaskBotRepository implements TaskBotRepository {
         .bind(absDelta, type, absDelta, tgUserId, absDelta)
         .run();
       if (!result.meta.changes) throw new Error('Insufficient wallet balance.');
-    }
-
-    if (stmts.length > 0) {
-      await this.db.batch(stmts);
     }
 
     const updated = await this.getUserByTgId(tgUserId);
@@ -244,6 +407,7 @@ export class D1TaskBotRepository implements TaskBotRepository {
   }
 
   async setUserBan(tgUserId: string, banned: boolean): Promise<UserRecord | null> {
+    await this.ensureSchema();
     await this.db
       .prepare(`UPDATE users SET is_banned = ?, updated_at = datetime('now') WHERE tg_user_id = ?`)
       .bind(banned ? 1 : 0, tgUserId)
@@ -252,6 +416,7 @@ export class D1TaskBotRepository implements TaskBotRepository {
   }
 
   async listAvailableTasks(viewerTgId: string, category?: string): Promise<TaskRecord[]> {
+    await this.ensureSchema();
     const hasCategory = Boolean(category && category !== 'all');
     const sql = hasCategory
       ? `SELECT t.*, u.first_name AS creator_name, u.username AS creator_username,
@@ -275,10 +440,11 @@ export class D1TaskBotRepository implements TaskBotRepository {
       ? this.db.prepare(sql).bind(viewerTgId, category)
       : this.db.prepare(sql).bind(viewerTgId);
     const { results } = await stmt.all<TaskRecord>();
-    return results;
+    return results.map((r) => ({ ...r, task_type: r.task_type || 'manual_ss' }));
   }
 
   async listMyPostedTasks(creatorTgId: string): Promise<TaskRecord[]> {
+    await this.ensureSchema();
     const { results } = await this.db
       .prepare(
         `SELECT t.*,
@@ -289,10 +455,11 @@ export class D1TaskBotRepository implements TaskBotRepository {
       )
       .bind(creatorTgId)
       .all<TaskRecord>();
-    return results;
+    return results.map((r) => ({ ...r, task_type: r.task_type || 'manual_ss' }));
   }
 
   async listAllTasks(): Promise<TaskRecord[]> {
+    await this.ensureSchema();
     const { results } = await this.db
       .prepare(
         `SELECT t.*, u.first_name AS creator_name, u.username AS creator_username,
@@ -303,11 +470,12 @@ export class D1TaskBotRepository implements TaskBotRepository {
          LIMIT 200`
       )
       .all<TaskRecord>();
-    return results;
+    return results.map((r) => ({ ...r, task_type: r.task_type || 'manual_ss' }));
   }
 
   async getTaskById(id: number): Promise<TaskRecord | null> {
-    return this.db
+    await this.ensureSchema();
+    const row = await this.db
       .prepare(
         `SELECT t.*, u.first_name AS creator_name, u.username AS creator_username
          FROM tasks t
@@ -316,87 +484,113 @@ export class D1TaskBotRepository implements TaskBotRepository {
       )
       .bind(id)
       .first<TaskRecord>();
+    return row ? { ...row, task_type: row.task_type || 'manual_ss' } : null;
   }
 
   async createTask(input: CreateTaskInput, feePercent: number): Promise<TaskRecord> {
+    await this.ensureSchema();
     const baseCost = roundUsdt(input.reward_usdt * input.total_slots);
     const fee = roundUsdt((baseCost * Math.max(0, feePercent)) / 100);
     const totalCost = roundUsdt(baseCost + fee);
 
-    const debit = await this.db
-      .prepare(
-        `UPDATE users
-           SET wallet_balance = ROUND(wallet_balance - ?, 4),
-               total_spent = ROUND(total_spent + ?, 4),
-               tasks_posted = tasks_posted + 1,
-               updated_at = datetime('now')
-         WHERE tg_user_id = ? AND wallet_balance >= ?`
-      )
-      .bind(totalCost, totalCost, input.creator_tg_id, totalCost)
-      .run();
+    if (!input.skip_balance_debit) {
+      const debit = await this.db
+        .prepare(
+          `UPDATE users
+             SET wallet_balance = ROUND(wallet_balance - ?, 4),
+                 total_spent = ROUND(total_spent + ?, 4),
+                 tasks_posted = tasks_posted + 1,
+                 updated_at = datetime('now')
+           WHERE tg_user_id = ? AND wallet_balance >= ?`
+        )
+        .bind(totalCost, totalCost, input.creator_tg_id, totalCost)
+        .run();
 
-    if (!debit.meta.changes) {
-      throw new Error(`Insufficient balance. Need ${totalCost.toFixed(2)} USDT.`);
+      if (!debit.meta.changes) {
+        throw new Error(`Insufficient balance. Need ${totalCost.toFixed(2)} USDT.`);
+      }
     }
 
     const insert = await this.db
       .prepare(
-        `INSERT INTO tasks (creator_tg_id, title, description, category, target_url, proof_instructions,
-                            reward_usdt, total_slots, remaining_slots, budget_usdt, auto_approve, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`
+        `INSERT INTO tasks (creator_tg_id, title, description, category, task_type, chat_id, target_url,
+                            proof_instructions, reward_usdt, total_slots, remaining_slots, budget_usdt,
+                            auto_approve, featured, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`
       )
       .bind(
         input.creator_tg_id,
         input.title,
         input.description,
         input.category,
+        input.task_type,
+        input.chat_id ?? null,
         input.target_url,
         input.proof_instructions,
         roundUsdt(input.reward_usdt),
         input.total_slots,
         input.total_slots,
         baseCost,
-        input.auto_approve ? 1 : 0
+        input.auto_approve ? 1 : 0,
+        input.featured ? 1 : 0
       )
       .run();
 
     const taskId = Number(insert.meta.last_row_id);
-    const creator = await this.getUserByTgId(input.creator_tg_id);
 
-    await this.db
-      .prepare(
-        `INSERT INTO transactions (tg_user_id, type, direction, amount_usdt, balance_after, reference_type, reference_id, description)
-         VALUES (?, 'task_escrow', 'debit', ?, ?, 'task', ?, ?)`
-      )
-      .bind(
-        input.creator_tg_id,
-        totalCost,
-        creator?.wallet_balance ?? 0,
-        String(taskId),
-        `Task funded: ${input.title} (${input.total_slots} slots)`
-      )
-      .run();
+    if (!input.skip_balance_debit) {
+      const creator = await this.getUserByTgId(input.creator_tg_id);
+      await this.db
+        .prepare(
+          `INSERT INTO transactions (tg_user_id, type, direction, amount_usdt, balance_after, reference_type, reference_id, description)
+           VALUES (?, 'task_escrow', 'debit', ?, ?, 'task', ?, ?)`
+        )
+        .bind(
+          input.creator_tg_id,
+          totalCost,
+          creator?.wallet_balance ?? 0,
+          String(taskId),
+          `Task funded: ${input.title} (${input.total_slots} slots)`
+        )
+        .run();
+    }
 
     return (await this.getTaskById(taskId)) as TaskRecord;
   }
 
-  async updateTask(
-    id: number,
-    patch: Partial<Pick<TaskRecord, 'status' | 'featured' | 'title' | 'reward_usdt'>>
-  ): Promise<TaskRecord | null> {
+  async updateTask(id: number, patch: UpdateTaskPatch): Promise<TaskRecord | null> {
+    await this.ensureSchema();
     const current = await this.getTaskById(id);
     if (!current) return null;
+
+    const nextReward = patch.reward_usdt ? roundUsdt(patch.reward_usdt) : current.reward_usdt;
+    const nextTotal = patch.total_slots ?? current.total_slots;
+    const nextRemaining =
+      patch.remaining_slots !== undefined ? patch.remaining_slots : current.remaining_slots;
+    const nextBudget = roundUsdt(nextReward * nextTotal);
+
     await this.db
       .prepare(
         `UPDATE tasks
-           SET status = ?, featured = ?, title = ?, reward_usdt = ?, updated_at = datetime('now')
+           SET status = ?, featured = ?, title = ?, description = ?, category = ?, task_type = ?,
+               chat_id = ?, target_url = ?, proof_instructions = ?, reward_usdt = ?,
+               total_slots = ?, remaining_slots = ?, budget_usdt = ?, updated_at = datetime('now')
          WHERE id = ?`
       )
       .bind(
         patch.status ?? current.status,
         patch.featured ?? current.featured,
         patch.title ?? current.title,
-        patch.reward_usdt ? roundUsdt(patch.reward_usdt) : current.reward_usdt,
+        patch.description !== undefined ? patch.description : current.description,
+        patch.category ?? current.category,
+        patch.task_type ?? current.task_type,
+        patch.chat_id !== undefined ? patch.chat_id : current.chat_id ?? null,
+        patch.target_url ?? current.target_url,
+        patch.proof_instructions ?? current.proof_instructions,
+        nextReward,
+        nextTotal,
+        nextRemaining,
+        nextBudget,
         id
       )
       .run();
@@ -408,6 +602,7 @@ export class D1TaskBotRepository implements TaskBotRepository {
     actorTgId: string,
     isAdmin: boolean
   ): Promise<{ refunded: number }> {
+    await this.ensureSchema();
     const task = await this.getTaskById(id);
     if (!task) throw new Error('Task not found.');
     if (!isAdmin && task.creator_tg_id !== actorTgId) throw new Error('Not authorized.');
@@ -421,7 +616,7 @@ export class D1TaskBotRepository implements TaskBotRepository {
       .bind(id)
       .run();
 
-    if (refund > 0) {
+    if (refund > 0 && !isAdmin) {
       await this.adjustUserBalance(
         task.creator_tg_id,
         refund,
@@ -431,7 +626,73 @@ export class D1TaskBotRepository implements TaskBotRepository {
         String(id)
       );
     }
-    return { refunded: refund };
+    return { refunded: isAdmin ? 0 : refund };
+  }
+
+  async recordTaskClick(taskId: number, tgUserId: string): Promise<void> {
+    await this.ensureSchema();
+    await this.db
+      .prepare(
+        `INSERT OR IGNORE INTO task_clicks (task_id, tg_user_id) VALUES (?, ?)`
+      )
+      .bind(taskId, tgUserId)
+      .run();
+  }
+
+  async completeVerifiedTask(
+    taskId: number,
+    workerTgId: string,
+    proofText: string,
+    referralBonusPercent: number
+  ): Promise<{ submission: TaskSubmissionRecord; already_completed: boolean }> {
+    await this.ensureSchema();
+    const existing = await this.db
+      .prepare(
+        `SELECT s.*, t.title AS task_title, t.category AS task_category, t.task_type AS task_type,
+                u.first_name AS worker_name, u.username AS worker_username
+         FROM task_submissions s
+         LEFT JOIN tasks t ON t.id = s.task_id
+         LEFT JOIN users u ON u.tg_user_id = s.worker_tg_id
+         WHERE s.task_id = ? AND s.worker_tg_id = ? LIMIT 1`
+      )
+      .bind(taskId, workerTgId)
+      .first<TaskSubmissionRecord>();
+
+    if (existing) {
+      return { submission: existing, already_completed: true };
+    }
+
+    const task = await this.getTaskById(taskId);
+    if (!task || task.status !== 'active') throw new Error('Task is no longer active.');
+
+    const reserve = await this.db
+      .prepare(
+        `UPDATE tasks
+           SET remaining_slots = remaining_slots - 1, updated_at = datetime('now')
+         WHERE id = ? AND status = 'active' AND remaining_slots > 0`
+      )
+      .bind(taskId)
+      .run();
+    if (!reserve.meta.changes) throw new Error('All slots for this task are filled.');
+
+    const insert = await this.db
+      .prepare(
+        `INSERT INTO task_submissions (task_id, worker_tg_id, creator_tg_id, proof_text, reward_usdt, status)
+         VALUES (?, ?, ?, ?, ?, 'pending')`
+      )
+      .bind(taskId, workerTgId, task.creator_tg_id, proofText, task.reward_usdt)
+      .run();
+
+    const subId = Number(insert.meta.last_row_id);
+    const approved = await this.reviewSubmission(
+      subId,
+      task.creator_tg_id,
+      true,
+      'approved',
+      'Verified automatically',
+      referralBonusPercent
+    );
+    return { submission: approved, already_completed: false };
   }
 
   async submitTaskProof(
@@ -439,11 +700,12 @@ export class D1TaskBotRepository implements TaskBotRepository {
     workerTgId: string,
     proofText: string,
     proofUrl: string | null,
-    referralBonusPercent: number
+    referralBonusPercent: number,
+    proofImageBase64?: string | null
   ): Promise<TaskSubmissionRecord> {
+    await this.ensureSchema();
     const task = await this.getTaskById(taskId);
     if (!task || task.status !== 'active') throw new Error('Task is no longer active.');
-    if (task.creator_tg_id === workerTgId) throw new Error('You cannot complete your own task.');
 
     const existing = await this.db
       .prepare(`SELECT id FROM task_submissions WHERE task_id = ? AND worker_tg_id = ? LIMIT 1`)
@@ -463,14 +725,22 @@ export class D1TaskBotRepository implements TaskBotRepository {
 
     const insert = await this.db
       .prepare(
-        `INSERT INTO task_submissions (task_id, worker_tg_id, creator_tg_id, proof_text, proof_url, reward_usdt, status)
-         VALUES (?, ?, ?, ?, ?, ?, 'pending')`
+        `INSERT INTO task_submissions (task_id, worker_tg_id, creator_tg_id, proof_text, proof_url, proof_image_base64, reward_usdt, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')`
       )
-      .bind(taskId, workerTgId, task.creator_tg_id, proofText, proofUrl, task.reward_usdt)
+      .bind(
+        taskId,
+        workerTgId,
+        task.creator_tg_id,
+        proofText,
+        proofUrl,
+        proofImageBase64 ?? null,
+        task.reward_usdt
+      )
       .run();
 
     const subId = Number(insert.meta.last_row_id);
-    if (task.auto_approve === 1) {
+    if (task.auto_approve === 1 && task.task_type !== 'manual_ss') {
       return this.reviewSubmission(
         subId,
         task.creator_tg_id,
@@ -483,7 +753,7 @@ export class D1TaskBotRepository implements TaskBotRepository {
 
     return (await this.db
       .prepare(
-        `SELECT s.*, t.title AS task_title, t.category AS task_category,
+        `SELECT s.*, t.title AS task_title, t.category AS task_category, t.task_type AS task_type,
                 u.first_name AS worker_name, u.username AS worker_username
          FROM task_submissions s
          LEFT JOIN tasks t ON t.id = s.task_id
@@ -498,15 +768,16 @@ export class D1TaskBotRepository implements TaskBotRepository {
     creatorTgId: string,
     status?: SubmissionStatus
   ): Promise<TaskSubmissionRecord[]> {
+    await this.ensureSchema();
     const sql = status
-      ? `SELECT s.*, t.title AS task_title, t.category AS task_category,
+      ? `SELECT s.*, t.title AS task_title, t.category AS task_category, t.task_type AS task_type,
                 u.first_name AS worker_name, u.username AS worker_username
          FROM task_submissions s
          LEFT JOIN tasks t ON t.id = s.task_id
          LEFT JOIN users u ON u.tg_user_id = s.worker_tg_id
          WHERE s.creator_tg_id = ? AND s.status = ?
          ORDER BY s.created_at DESC LIMIT 100`
-      : `SELECT s.*, t.title AS task_title, t.category AS task_category,
+      : `SELECT s.*, t.title AS task_title, t.category AS task_category, t.task_type AS task_type,
                 u.first_name AS worker_name, u.username AS worker_username
          FROM task_submissions s
          LEFT JOIN tasks t ON t.id = s.task_id
@@ -520,10 +791,32 @@ export class D1TaskBotRepository implements TaskBotRepository {
     return results;
   }
 
+  async listAllSubmissions(status?: SubmissionStatus): Promise<TaskSubmissionRecord[]> {
+    await this.ensureSchema();
+    const sql = status
+      ? `SELECT s.*, t.title AS task_title, t.category AS task_category, t.task_type AS task_type,
+                u.first_name AS worker_name, u.username AS worker_username
+         FROM task_submissions s
+         LEFT JOIN tasks t ON t.id = s.task_id
+         LEFT JOIN users u ON u.tg_user_id = s.worker_tg_id
+         WHERE s.status = ?
+         ORDER BY s.created_at DESC LIMIT 150`
+      : `SELECT s.*, t.title AS task_title, t.category AS task_category, t.task_type AS task_type,
+                u.first_name AS worker_name, u.username AS worker_username
+         FROM task_submissions s
+         LEFT JOIN tasks t ON t.id = s.task_id
+         LEFT JOIN users u ON u.tg_user_id = s.worker_tg_id
+         ORDER BY CASE WHEN s.status = 'pending' THEN 0 ELSE 1 END, s.created_at DESC LIMIT 150`;
+    const stmt = status ? this.db.prepare(sql).bind(status) : this.db.prepare(sql);
+    const { results } = await stmt.all<TaskSubmissionRecord>();
+    return results;
+  }
+
   async listSubmissionsForWorker(workerTgId: string): Promise<TaskSubmissionRecord[]> {
+    await this.ensureSchema();
     const { results } = await this.db
       .prepare(
-        `SELECT s.*, t.title AS task_title, t.category AS task_category
+        `SELECT s.*, t.title AS task_title, t.category AS task_category, t.task_type AS task_type
          FROM task_submissions s
          LEFT JOIN tasks t ON t.id = s.task_id
          WHERE s.worker_tg_id = ?
@@ -542,6 +835,7 @@ export class D1TaskBotRepository implements TaskBotRepository {
     note: string | null,
     referralBonusPercent: number
   ): Promise<TaskSubmissionRecord> {
+    await this.ensureSchema();
     const sub = await this.db
       .prepare(`SELECT * FROM task_submissions WHERE id = ? LIMIT 1`)
       .bind(submissionId)
@@ -613,7 +907,7 @@ export class D1TaskBotRepository implements TaskBotRepository {
 
     return (await this.db
       .prepare(
-        `SELECT s.*, t.title AS task_title, t.category AS task_category,
+        `SELECT s.*, t.title AS task_title, t.category AS task_category, t.task_type AS task_type,
                 u.first_name AS worker_name, u.username AS worker_username
          FROM task_submissions s
          LEFT JOIN tasks t ON t.id = s.task_id
@@ -625,6 +919,7 @@ export class D1TaskBotRepository implements TaskBotRepository {
   }
 
   async createDeposit(input: CreateDepositInput): Promise<DepositRecord> {
+    await this.ensureSchema();
     const res = await this.db
       .prepare(
         `INSERT INTO deposits (tg_user_id, amount_usdt, currency, method, provider_payment_id, checkout_url, deposit_address, tx_hash, status, meta_json)
@@ -649,6 +944,7 @@ export class D1TaskBotRepository implements TaskBotRepository {
   }
 
   async listDeposits(tgUserId?: string): Promise<DepositRecord[]> {
+    await this.ensureSchema();
     const sql = tgUserId
       ? `SELECT d.*, u.first_name AS user_name, u.username AS user_username
          FROM deposits d LEFT JOIN users u ON u.tg_user_id = d.tg_user_id
@@ -662,6 +958,7 @@ export class D1TaskBotRepository implements TaskBotRepository {
   }
 
   async isTxHashUsed(txHash: string): Promise<boolean> {
+    await this.ensureSchema();
     const row = await this.db
       .prepare(`SELECT tx_hash FROM used_bep20_txs WHERE tx_hash = ? LIMIT 1`)
       .bind(txHash.trim().toLowerCase())
@@ -675,6 +972,7 @@ export class D1TaskBotRepository implements TaskBotRepository {
     amountUsdt: number,
     depositAddress: string | null
   ): Promise<DepositRecord> {
+    await this.ensureSchema();
     const normalized = txHash.trim().toLowerCase();
     if (await this.isTxHashUsed(normalized)) {
       throw new Error('This BEP20 transaction hash has already been submitted.');
@@ -698,6 +996,7 @@ export class D1TaskBotRepository implements TaskBotRepository {
   }
 
   async confirmDepositById(id: number, txHash?: string | null): Promise<DepositRecord | null> {
+    await this.ensureSchema();
     const deposit = await this.db
       .prepare(`SELECT * FROM deposits WHERE id = ? LIMIT 1`)
       .bind(id)
@@ -742,6 +1041,7 @@ export class D1TaskBotRepository implements TaskBotRepository {
   }
 
   async markDepositFailed(id: number): Promise<DepositRecord | null> {
+    await this.ensureSchema();
     await this.db
       .prepare(
         `UPDATE deposits SET status = 'failed', updated_at = datetime('now') WHERE id = ? AND status = 'pending'`
@@ -755,6 +1055,7 @@ export class D1TaskBotRepository implements TaskBotRepository {
   }
 
   async createWithdrawal(input: CreateWithdrawalInput): Promise<WithdrawalRecord> {
+    await this.ensureSchema();
     const amount = roundUsdt(input.amount_usdt);
     const debit = await this.db
       .prepare(
@@ -804,6 +1105,7 @@ export class D1TaskBotRepository implements TaskBotRepository {
   }
 
   async listWithdrawals(tgUserId?: string): Promise<WithdrawalRecord[]> {
+    await this.ensureSchema();
     const sql = tgUserId
       ? `SELECT w.*, u.first_name AS user_name, u.username AS user_username
          FROM withdrawals w LEFT JOIN users u ON u.tg_user_id = w.tg_user_id
@@ -822,6 +1124,7 @@ export class D1TaskBotRepository implements TaskBotRepository {
     txHash: string | null,
     adminNote: string | null
   ): Promise<WithdrawalRecord> {
+    await this.ensureSchema();
     const row = await this.db
       .prepare(`SELECT * FROM withdrawals WHERE id = ? LIMIT 1`)
       .bind(id)
@@ -856,6 +1159,7 @@ export class D1TaskBotRepository implements TaskBotRepository {
   }
 
   async listTransactions(tgUserId: string, limit = 60): Promise<TransactionRecord[]> {
+    await this.ensureSchema();
     const { results } = await this.db
       .prepare(
         `SELECT * FROM transactions WHERE tg_user_id = ? ORDER BY created_at DESC LIMIT ?`
@@ -866,6 +1170,7 @@ export class D1TaskBotRepository implements TaskBotRepository {
   }
 
   async getSettings(): Promise<SettingItem[]> {
+    await this.ensureSchema();
     const { results } = await this.db
       .prepare(`SELECT * FROM settings ORDER BY key ASC`)
       .all<SettingItem>();
@@ -873,6 +1178,7 @@ export class D1TaskBotRepository implements TaskBotRepository {
   }
 
   async getSettingValue(key: string): Promise<string | null> {
+    await this.ensureSchema();
     const row = await this.db
       .prepare(`SELECT value FROM settings WHERE key = ? LIMIT 1`)
       .bind(key)
@@ -886,6 +1192,7 @@ export class D1TaskBotRepository implements TaskBotRepository {
     isSecret: boolean,
     updatedBy: string
   ): Promise<void> {
+    await this.ensureSchema();
     await this.db
       .prepare(
         `INSERT INTO settings (key, value, is_secret, updated_by, updated_at)
@@ -901,6 +1208,7 @@ export class D1TaskBotRepository implements TaskBotRepository {
   }
 
   async getPublicConfig(env: TaskBotEnv): Promise<AppConfigPublic> {
+    await this.ensureSchema();
     const getNum = async (key: string, fallback: number) => {
       const val = await this.getSettingValue(key);
       const parsed = val !== null ? Number(val) : NaN;
@@ -928,6 +1236,7 @@ export class D1TaskBotRepository implements TaskBotRepository {
       (await this.getSettingValue('google_client_id')) || env.GOOGLE_CLIENT_ID || '';
     const googleClientSecret =
       (await this.getSettingValue('google_client_secret')) || env.GOOGLE_CLIENT_SECRET || '';
+    const webhookConnected = (await this.getSettingValue('bot_webhook_connected')) === 'true';
 
     return {
       min_deposit_usdt: await getNum('min_deposit_usdt', 5),
@@ -946,10 +1255,12 @@ export class D1TaskBotRepository implements TaskBotRepository {
       site_url: siteUrl,
       google_login_enabled: googleEnabledRaw === 'true',
       google_configured: Boolean(googleClientId.trim() && googleClientSecret.trim()),
+      bot_webhook_connected: webhookConnected,
     };
   }
 
   async getAdminOverview(): Promise<AdminOverview> {
+    await this.ensureSchema();
     const users = await this.db
       .prepare(`SELECT COUNT(*) AS c FROM users`)
       .first<{ c: number }>();
@@ -959,6 +1270,9 @@ export class D1TaskBotRepository implements TaskBotRepository {
          FROM tasks WHERE status = 'active'`
       )
       .first<{ c: number; escrow: number }>();
+    const submissions = await this.db
+      .prepare(`SELECT COUNT(*) AS c FROM task_submissions WHERE status = 'pending'`)
+      .first<{ c: number }>();
     const deposits = await this.db
       .prepare(
         `SELECT
@@ -979,6 +1293,7 @@ export class D1TaskBotRepository implements TaskBotRepository {
     return {
       total_users: Number(users?.c ?? 0),
       active_tasks: Number(tasks?.c ?? 0),
+      pending_submissions: Number(submissions?.c ?? 0),
       pending_withdrawals: Number(withdrawals?.pending_c ?? 0),
       pending_deposits: Number(deposits?.pending_c ?? 0),
       total_deposits_usdt: roundUsdt(Number(deposits?.total_usdt ?? 0)),

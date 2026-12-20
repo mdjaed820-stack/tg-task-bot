@@ -20,17 +20,21 @@ import {
   roundUsdt,
   type AnalystCategoryMetric,
   type AnalystSummary,
+  type SubmissionStatus,
   type TaskCategory,
   type TaskStatus,
+  type TaskVerificationType,
   type UserRecord,
 } from '../types';
 import {
   decryptSecret,
   encryptSecret,
+  randomTokenHex,
   signSessionToken,
   verifySessionToken,
 } from '../crypto';
 import {
+  ADMIN_SESSION_COOKIE_NAME,
   buildCookieHeader,
   consumeGoogleOAuthState,
   createGoogleOAuthState,
@@ -48,22 +52,30 @@ type Variables = {
   isAdmin: boolean;
   isPreview: boolean;
   authProvider: 'telegram' | 'google' | 'preview';
+  adminSessionUid: string | null;
 };
 
+const taskTypeEnum = z.enum(['auto_join', 'view_redirect', 'manual_ss']);
+const taskCategoryEnum = z.enum(['telegram_join', 'visit_link', 'follow_social', 'app_action', 'other']);
+
 const createTaskSchema = z.object({
-  title: z.string().trim().min(4).max(90),
+  title: z.string().trim().min(3).max(90),
   description: z.string().trim().max(400).optional().default(''),
-  category: z.enum(['telegram_join', 'visit_link', 'follow_social', 'app_action', 'other']),
+  category: taskCategoryEnum.optional().default('telegram_join'),
+  task_type: taskTypeEnum.optional().default('manual_ss'),
+  chat_id: z.string().trim().max(100).optional().or(z.literal('')),
   target_url: z.string().trim().min(6).max(500),
-  proof_instructions: z.string().trim().min(4).max(240),
-  reward_usdt: z.coerce.number().positive().min(0.05).max(500),
-  total_slots: z.coerce.number().int().min(1).max(10000),
+  proof_instructions: z.string().trim().min(2).max(240).optional().default('Complete the task steps.'),
+  reward_usdt: z.coerce.number().positive().min(0.01).max(500),
+  total_slots: z.coerce.number().int().min(1).max(100000),
   auto_approve: z.boolean().optional().default(false),
+  featured: z.boolean().optional().default(false),
 });
 
 const submitProofSchema = z.object({
-  proof_text: z.string().trim().min(2).max(500),
+  proof_text: z.string().trim().max(500).optional().default(''),
   proof_url: z.string().trim().max(500).optional().or(z.literal('')),
+  proof_image_base64: z.string().max(180_000).optional().or(z.literal('')),
 });
 
 const reviewSubmissionSchema = z.object({
@@ -99,6 +111,16 @@ const adminWithdrawalSchema = z.object({
 const adminTaskPatchSchema = z.object({
   status: z.enum(['active', 'paused', 'completed', 'cancelled']).optional(),
   featured: z.union([z.boolean(), z.number().int().min(0).max(1)]).optional(),
+  title: z.string().trim().min(3).max(90).optional(),
+  description: z.string().trim().max(400).optional(),
+  category: taskCategoryEnum.optional(),
+  task_type: taskTypeEnum.optional(),
+  chat_id: z.string().trim().max(100).optional().nullable(),
+  target_url: z.string().trim().min(6).max(500).optional(),
+  proof_instructions: z.string().trim().min(2).max(240).optional(),
+  reward_usdt: z.coerce.number().positive().min(0.01).max(500).optional(),
+  total_slots: z.coerce.number().int().min(1).max(100000).optional(),
+  remaining_slots: z.coerce.number().int().min(0).max(100000).optional(),
 });
 
 const adminSettingsSchema = z.object({
@@ -142,6 +164,8 @@ const FAVICON_MIMES = new Map<string, string>([
   ['image/svg+xml', 'svg'],
 ]);
 
+const DATA_IMAGE_REGEX = /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+
 function sanitizeSvgString(svg: string): string {
   return svg
     .replace(/<script[\s\S]*?<\/script>/gi, '')
@@ -168,11 +192,37 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+function extractChatIdFromTask(chatId: string | null | undefined, targetUrl: string): string {
+  const explicit = (chatId || '').trim();
+  if (explicit) {
+    if (/^-?\d+$/.test(explicit)) return explicit;
+    return explicit.startsWith('@') ? explicit : `@${explicit}`;
+  }
+  try {
+    const u = new URL(targetUrl);
+    if (u.hostname === 't.me' || u.hostname === 'telegram.me') {
+      const seg = u.pathname.replace(/^\/+/, '').split('/')[0];
+      if (seg && !seg.startsWith('+') && seg !== 'joinchat') {
+        return `@${seg}`;
+      }
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return '';
+}
+
 function errorMessage(err: unknown, fallback = 'Request failed.'): string {
   if (err instanceof Error && err.message && err.message.length < 180) {
     return err.message;
   }
   return fallback;
+}
+
+function defaultCategoryForType(taskType: TaskVerificationType): TaskCategory {
+  if (taskType === 'auto_join') return 'telegram_join';
+  if (taskType === 'view_redirect') return 'visit_link';
+  return 'other';
 }
 
 export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
@@ -183,7 +233,7 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
     return c.json({ error: errorMessage(err, 'Unable to complete request right now.') }, 500);
   });
 
-  // Public health endpoint (no sensitive info)
+  // Public health endpoint
   app.get('/health', (c) => c.json({ ok: true }));
 
   // Public site branding & auth capabilities (no auth required)
@@ -223,6 +273,262 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
         'X-Content-Type-Options': 'nosniff',
       },
     });
+  });
+
+  // ---- 1. TELEGRAM BOT WEBHOOK & /start HOSTING (Zero Separate Server) ----
+  app.post('/bot/webhook', async (c) => {
+    const env = getRuntimeEnv(workerEnv);
+    const repo = getRepository(env);
+
+    // Verify Telegram webhook secret token when configured
+    const storedSecret = await repo.getSettingValue('bot_webhook_secret');
+    const expectedSecret = await decryptSecret(storedSecret, env);
+    if (expectedSecret) {
+      const receivedSecret = c.req.header('x-telegram-bot-api-secret-token') || '';
+      if (!receivedSecret || !constantTimeEqual(receivedSecret, expectedSecret)) {
+        return c.json({ error: 'Unauthorized webhook request.' }, 401);
+      }
+    }
+
+    const update = (await c.req.json().catch(() => null)) as {
+      message?: {
+        chat?: { id?: number | string };
+        from?: {
+          id?: number | string;
+          is_bot?: boolean;
+          username?: string;
+          first_name?: string;
+          last_name?: string;
+        };
+        text?: string;
+      };
+    } | null;
+
+    const msg = update?.message;
+    const from = msg?.from;
+    const chatId = msg?.chat?.id ?? from?.id;
+
+    if (!from?.id || from.is_bot) {
+      return c.json({ ok: true });
+    }
+
+    const tgUserId = String(from.id);
+    const text = (msg?.text || '').trim();
+    let referrerId: string | null = null;
+
+    if (text.startsWith('/start')) {
+      const parts = text.split(/\s+/);
+      const payload = (parts[1] || '').trim();
+      const rawRef = payload.startsWith('ref_') ? payload.slice(4) : payload;
+      if (rawRef && isValidTgId(rawRef) && rawRef !== tgUserId) {
+        referrerId = rawRef;
+      }
+    }
+
+    // Automatically register/upsert Telegram user in D1
+    if (isValidTgId(tgUserId)) {
+      await repo.upsertUser({
+        tg_user_id: tgUserId,
+        username: from.username ? String(from.username).slice(0, 64) : null,
+        first_name: from.first_name ? String(from.first_name).slice(0, 80) : 'Member',
+        last_name: from.last_name ? String(from.last_name).slice(0, 80) : null,
+        photo_url: null,
+        start_param: referrerId,
+        is_preview: false,
+      });
+    }
+
+    if (text.startsWith('/start') && chatId !== undefined) {
+      const storedBotToken = await repo.getSettingValue('bot_token');
+      const botToken = (await decryptSecret(storedBotToken, env)) || env.BOT_TOKEN || '';
+      const config = await repo.getPublicConfig(env);
+      const origin = resolveSiteOrigin(c.req.raw, env, config.site_url);
+
+      if (botToken.trim()) {
+        const siteName = config.site_name || 'Task Bot';
+        const firstName = from.first_name ? String(from.first_name).slice(0, 60) : 'there';
+        const welcomeText =
+          `Welcome to ${siteName}, ${firstName}!\n\n` +
+          `Complete quick community tasks, verify in one tap, and earn instant rewards straight to your balance.\n\n` +
+          `Tap the button below to launch the app.`;
+
+        await fetch(`https://api.telegram.org/bot${botToken.trim()}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: chatId,
+            text: welcomeText,
+            reply_markup: {
+              inline_keyboard: [
+                [
+                  {
+                    text: `Open ${siteName}`,
+                    web_app: { url: origin },
+                  },
+                ],
+              ],
+            },
+          }),
+          signal: AbortSignal.timeout(8000),
+        }).catch(() => {
+          // Never fail webhook response back to Telegram
+        });
+      }
+    }
+
+    return c.json({ ok: true });
+  });
+
+  // ---- STRICT ADMIN SESSION COOKIE AUTH (/api/admin/auth/*) ----
+  app.get('/admin/auth/status', async (c) => {
+    const env = getRuntimeEnv(workerEnv);
+    const repo = getRepository(env);
+    const cookies = parseCookieHeader(c.req.header('cookie'));
+    const adminSession = await verifySessionToken(cookies[ADMIN_SESSION_COOKIE_NAME], env);
+    const authenticated = Boolean(adminSession && adminSession.provider === 'admin');
+
+    const storedBotToken = await repo.getSettingValue('bot_token');
+    const botToken = (await decryptSecret(storedBotToken, env)) || env.BOT_TOKEN || '';
+    const allowPreview = env.NODE_ENV !== 'production' || env.DEV_PREVIEW_AUTH === 'true';
+
+    let canTelegramUnlock = false;
+    const initData =
+      c.req.header('x-telegram-init-data') ||
+      c.req.header('authorization')?.replace(/^tma\s+/i, '') ||
+      '';
+
+    if (initData.trim()) {
+      const verified = await verifyTelegramInitData(initData, botToken);
+      if (verified.ok && verified.user) {
+        canTelegramUnlock = isAdminTelegramId(
+          verified.user.tg_user_id,
+          env.ADMIN_TG_IDS,
+          allowPreview,
+          false
+        );
+      }
+    } else if (allowPreview) {
+      canTelegramUnlock = isAdminTelegramId(
+        PREVIEW_USER.tg_user_id,
+        env.ADMIN_TG_IDS,
+        allowPreview,
+        true
+      );
+    }
+
+    return c.json({
+      authenticated,
+      admin_id: authenticated ? adminSession?.uid : null,
+      passcode_configured: Boolean(env.ADMIN_PASSWORD?.trim()),
+      can_telegram_unlock: canTelegramUnlock,
+    });
+  });
+
+  app.post('/admin/auth/login', async (c) => {
+    const env = getRuntimeEnv(workerEnv);
+    const repo = getRepository(env);
+    const config = await repo.getPublicConfig(env);
+    const origin = resolveSiteOrigin(c.req.raw, env, config.site_url);
+    const reqOrigin = c.req.header('origin');
+    if (reqOrigin && reqOrigin !== origin && reqOrigin !== new URL(c.req.url).origin) {
+      return c.json({ error: 'Cross-origin request blocked.' }, 403);
+    }
+
+    const body = (await c.req.json().catch(() => ({}))) as {
+      password?: string;
+      method?: 'password' | 'telegram';
+    };
+
+    const storedBotToken = await repo.getSettingValue('bot_token');
+    const botToken = (await decryptSecret(storedBotToken, env)) || env.BOT_TOKEN || '';
+    const allowPreview = env.NODE_ENV !== 'production' || env.DEV_PREVIEW_AUTH === 'true';
+
+    let verifiedAdminId: string | null = null;
+
+    // Path A: Admin Password authentication
+    if (typeof body.password === 'string' && body.password.trim()) {
+      const expectedPassword = (env.ADMIN_PASSWORD || '').trim();
+      if (!expectedPassword) {
+        return c.json(
+          { error: 'Admin password is not set. Configure ADMIN_PASSWORD or unlock via authorized Telegram ID.' },
+          400
+        );
+      }
+      if (!constantTimeEqual(body.password.trim(), expectedPassword)) {
+        return c.json({ error: 'Invalid admin password.' }, 401);
+      }
+      const primaryAdminId =
+        (env.ADMIN_TG_IDS || '').split(',').map((s) => s.trim()).find(Boolean) ||
+        PREVIEW_USER.tg_user_id;
+      verifiedAdminId = primaryAdminId;
+    } else {
+      // Path B: Telegram WebApp initData admin verification (or dev preview unlock)
+      const initData =
+        c.req.header('x-telegram-init-data') ||
+        c.req.header('authorization')?.replace(/^tma\s+/i, '') ||
+        '';
+
+      if (initData.trim()) {
+        const verified = await verifyTelegramInitData(initData, botToken);
+        if (!verified.ok || !verified.user) {
+          return c.json({ error: verified.error || 'Telegram verification failed.' }, 401);
+        }
+        if (isAdminTelegramId(verified.user.tg_user_id, env.ADMIN_TG_IDS, allowPreview, false)) {
+          await repo.upsertUser(verified.user);
+          verifiedAdminId = verified.user.tg_user_id;
+        }
+      } else if (allowPreview && isAdminTelegramId(PREVIEW_USER.tg_user_id, env.ADMIN_TG_IDS, allowPreview, true)) {
+        await repo.upsertUser(PREVIEW_USER);
+        verifiedAdminId = PREVIEW_USER.tg_user_id;
+      }
+    }
+
+    if (!verifiedAdminId) {
+      return c.json({ error: 'Administrator verification failed.' }, 403);
+    }
+
+    // Ensure admin actor exists in users table (so foreign keys for admin-created tasks always resolve)
+    const existingAdmin = await repo.getUserByTgId(verifiedAdminId);
+    if (!existingAdmin) {
+      await repo.upsertUser({
+        tg_user_id: verifiedAdminId,
+        username: 'admin',
+        first_name: 'Admin',
+        last_name: null,
+        photo_url: null,
+        start_param: null,
+        is_preview: false,
+      });
+    }
+
+    const token = await signSessionToken(
+      { uid: verifiedAdminId, provider: 'admin' },
+      env,
+      60 * 60 * 12 // 12-hour signed admin session
+    );
+    const isHttps = origin.startsWith('https://');
+    c.header(
+      'Set-Cookie',
+      buildCookieHeader(ADMIN_SESSION_COOKIE_NAME, token, {
+        maxAge: 60 * 60 * 12,
+        path: '/',
+        isHttps,
+      })
+    );
+    return c.json({ ok: true, authenticated: true, admin_id: verifiedAdminId });
+  });
+
+  app.post('/admin/auth/logout', async (c) => {
+    const env = getRuntimeEnv(workerEnv);
+    const repo = getRepository(env);
+    const config = await repo.getPublicConfig(env);
+    const origin = resolveSiteOrigin(c.req.raw, env, config.site_url);
+    const isHttps = origin.startsWith('https://');
+    c.header(
+      'Set-Cookie',
+      buildCookieHeader(ADMIN_SESSION_COOKIE_NAME, '', { maxAge: 0, path: '/', isHttps })
+    );
+    return c.json({ ok: true });
   });
 
   // ---- Google OAuth 2.0 Routes ----
@@ -455,24 +761,70 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
     return c.json({ received: true });
   });
 
-  // Auth middleware for all interactive Mini App & Web endpoints
+  // Auth middleware for interactive Mini App & Admin endpoints
   app.use('*', async (c, next) => {
     const path = c.req.path;
     if (
       path === '/api/health' ||
       path === '/api/branding' ||
       path.startsWith('/api/media/') ||
+      path === '/api/bot/webhook' ||
       path === '/api/webhooks/takapay' ||
       path === '/api/auth/google' ||
       path === '/api/auth/google/callback' ||
       path === '/api/auth/google/callback/' ||
-      path === '/api/auth/logout'
+      path === '/api/auth/logout' ||
+      path.startsWith('/api/admin/auth/')
     ) {
       return next();
     }
 
     const env = getRuntimeEnv(workerEnv);
     const repo = getRepository(env);
+    const cookies = parseCookieHeader(c.req.header('cookie'));
+
+    // Check signed HttpOnly Admin session cookie first (needed for /api/admin/* separation)
+    const adminSession = await verifySessionToken(cookies[ADMIN_SESSION_COOKIE_NAME], env);
+    const adminSessionUid =
+      adminSession && adminSession.provider === 'admin' ? adminSession.uid : null;
+
+    if (path.startsWith('/api/admin/')) {
+      if (!adminSessionUid) {
+        return c.json({ error: 'Admin sign-in required.' }, 401);
+      }
+      const method = c.req.method.toUpperCase();
+      if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+        const reqOrigin = c.req.header('origin');
+        const siteUrlOverride = await repo.getSettingValue('site_url');
+        const expectedOrigin = resolveSiteOrigin(c.req.raw, env, siteUrlOverride);
+        const requestOrigin = new URL(c.req.url).origin;
+        if (reqOrigin && reqOrigin !== expectedOrigin && reqOrigin !== requestOrigin) {
+          return c.json({ error: 'Cross-origin request blocked.' }, 403);
+        }
+      }
+
+      let adminUser = await repo.getUserByTgId(adminSessionUid);
+      if (!adminUser) {
+        adminUser = await repo.upsertUser({
+          tg_user_id: adminSessionUid,
+          username: 'admin',
+          first_name: 'Admin',
+          last_name: null,
+          photo_url: null,
+          start_param: null,
+          is_preview: false,
+        });
+      }
+      c.set('env', env);
+      c.set('repo', repo);
+      c.set('user', adminUser);
+      c.set('isAdmin', true);
+      c.set('isPreview', false);
+      c.set('authProvider', 'telegram');
+      c.set('adminSessionUid', adminSessionUid);
+      return next();
+    }
+
     const initData =
       c.req.header('x-telegram-init-data') ||
       c.req.header('authorization')?.replace(/^tma\s+/i, '') ||
@@ -481,7 +833,6 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
     const storedBotToken = await repo.getSettingValue('bot_token');
     const botToken = (await decryptSecret(storedBotToken, env)) || env.BOT_TOKEN || '';
     const allowPreview = env.NODE_ENV !== 'production' || env.DEV_PREVIEW_AUTH === 'true';
-    const cookies = parseCookieHeader(c.req.header('cookie'));
     const sessionCookie = cookies[SESSION_COOKIE_NAME];
 
     let user: UserRecord | null = null;
@@ -534,13 +885,17 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
       return c.json({ error: 'This account has been suspended.' }, 403);
     }
 
-    const isAdmin = isAdminTelegramId(user.tg_user_id, env.ADMIN_TG_IDS, allowPreview, isPreview);
+    const isAdmin =
+      Boolean(adminSessionUid) ||
+      isAdminTelegramId(user.tg_user_id, env.ADMIN_TG_IDS, allowPreview, isPreview);
+
     c.set('env', env);
     c.set('repo', repo);
     c.set('user', user);
     c.set('isAdmin', isAdmin);
     c.set('isPreview', isPreview);
     c.set('authProvider', authProvider);
+    c.set('adminSessionUid', adminSessionUid);
     return next();
   });
 
@@ -614,7 +969,6 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
     const approvalRate = reviewedSubs > 0 ? Math.round((approvedSubs / reviewedSubs) * 100) : 100;
     const avgReward = tasks.length > 0 ? roundUsdt(rewardSum / tasks.length) : 0;
 
-    // 7-day liquidity trend anchored to real confirmed deposits & approved payouts
     const dayLabels = ['6d', '5d', '4d', '3d', '2d', '1d', 'Now'];
     const nowMs = Date.now();
     const dayMs = 86_400_000;
@@ -659,7 +1013,7 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
     return c.json({ summary });
   });
 
-  // ---- Tasks ----
+  // ---- Tasks (Earn, Post, Verify Join, Manual Screenshot Proof) ----
   app.get('/tasks', async (c) => {
     const repo = c.get('repo');
     const user = c.get('user');
@@ -701,6 +1055,8 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
           title: parsed.data.title,
           description: parsed.data.description,
           category: parsed.data.category as TaskCategory,
+          task_type: parsed.data.task_type as TaskVerificationType,
+          chat_id: parsed.data.chat_id ? parsed.data.chat_id.trim() : null,
           target_url: safeUrl,
           proof_instructions: parsed.data.proof_instructions,
           reward_usdt: parsed.data.reward_usdt,
@@ -716,6 +1072,91 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
     }
   });
 
+  // Auto Verify (`type: "auto_join"`): calls Telegram getChatMember API and instantly credits reward
+  app.post('/tasks/:id/verify-join', async (c) => {
+    const repo = c.get('repo');
+    const user = c.get('user');
+    const env = c.get('env');
+    const taskId = Number(c.req.param('id'));
+    if (!Number.isInteger(taskId) || taskId <= 0) {
+      return c.json({ error: 'Invalid task ID.' }, 400);
+    }
+
+    const task = await repo.getTaskById(taskId);
+    if (!task || task.status !== 'active') {
+      return c.json({ error: 'Task is no longer active.' }, 404);
+    }
+    if (task.task_type !== 'auto_join') {
+      return c.json({ error: 'This task does not use automatic channel verification.' }, 400);
+    }
+    if (!isValidTgId(user.tg_user_id)) {
+      return c.json({ error: 'Open this Mini App inside Telegram to verify channel membership.' }, 400);
+    }
+
+    const chatId = extractChatIdFromTask(task.chat_id, task.target_url);
+    if (!chatId) {
+      return c.json({ error: 'Channel ID or @username is missing for this task.' }, 400);
+    }
+
+    const storedBotToken = await repo.getSettingValue('bot_token');
+    const botToken = (await decryptSecret(storedBotToken, env)) || env.BOT_TOKEN || '';
+    if (!botToken.trim()) {
+      return c.json({ error: 'Bot token is not configured yet in Admin Settings.' }, 400);
+    }
+
+    try {
+      const apiUrl =
+        `https://api.telegram.org/bot${botToken.trim()}/getChatMember` +
+        `?chat_id=${encodeURIComponent(chatId)}` +
+        `&user_id=${encodeURIComponent(user.tg_user_id)}`;
+
+      const tgRes = await fetch(apiUrl, { signal: AbortSignal.timeout(8000) });
+      const tgJson = (await tgRes.json().catch(() => null)) as {
+        ok?: boolean;
+        description?: string;
+        result?: { status?: string };
+      } | null;
+
+      if (!tgRes.ok || !tgJson?.ok) {
+        return c.json(
+          {
+            error:
+              'Could not verify membership right now. Make sure you joined the channel and the bot is added as an admin.',
+          },
+          400
+        );
+      }
+
+      const memberStatus = String(tgJson.result?.status || '');
+      if (!['member', 'administrator', 'creator'].includes(memberStatus)) {
+        return c.json(
+          { error: 'Membership not detected yet. Please join the channel/group first, then tap Verify.' },
+          400
+        );
+      }
+
+      const config = await repo.getPublicConfig(env);
+      const result = await repo.completeVerifiedTask(
+        task.id,
+        user.tg_user_id,
+        `Verified Telegram membership (${chatId})`,
+        config.referral_bonus_percent
+      );
+      const refreshedUser = await repo.getUserByTgId(user.tg_user_id);
+
+      return c.json({
+        ok: true,
+        verified: true,
+        already_completed: result.already_completed,
+        submission: result.submission,
+        user: refreshedUser,
+      });
+    } catch (err) {
+      return c.json({ error: errorMessage(err, 'Verification failed. Please try again.') }, 400);
+    }
+  });
+
+  // Manual Verify (`type: "manual_ss"`) & general proof submission (with Base64 screenshot support)
   app.post('/tasks/:id/submit', async (c) => {
     const repo = c.get('repo');
     const user = c.get('user');
@@ -738,14 +1179,30 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
       }
     }
 
+    let safeImageBase64: string | null = null;
+    if (parsed.data.proof_image_base64) {
+      const rawImg = parsed.data.proof_image_base64.trim();
+      if (!DATA_IMAGE_REGEX.test(rawImg)) {
+        return c.json({ error: 'Screenshot must be a compressed JPEG, PNG, or WebP image.' }, 400);
+      }
+      safeImageBase64 = rawImg;
+    }
+
+    const finalProofText =
+      parsed.data.proof_text.trim() || (safeImageBase64 ? 'Screenshot proof attached' : '');
+    if (finalProofText.length < 2) {
+      return c.json({ error: 'Please attach a screenshot or enter proof details.' }, 400);
+    }
+
     const config = await repo.getPublicConfig(env);
     try {
       const submission = await repo.submitTaskProof(
         taskId,
         user.tg_user_id,
-        parsed.data.proof_text,
+        finalProofText,
         safeProofUrl,
-        config.referral_bonus_percent
+        config.referral_bonus_percent,
+        safeImageBase64
       );
       const refreshedUser = await repo.getUserByTgId(user.tg_user_id);
       return c.json({ submission, user: refreshedUser }, 201);
@@ -906,7 +1363,6 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
       }
     }
 
-    // Safe fallback when TakaPay API key is not configured yet: create pending BEP20 invoice for manual TX verification
     const deposit = await repo.createDeposit({
       tg_user_id: user.tg_user_id,
       amount_usdt: amount,
@@ -1015,23 +1471,146 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
     });
   });
 
-  // ---- Admin Panel (Protected by ADMIN_TG_IDS) ----
-  app.use('/admin/*', async (c, next) => {
-    if (!c.get('isAdmin')) {
-      return c.json({ error: 'Admin access required.' }, 403);
-    }
-    return next();
-  });
-
+  // ---- ADMIN PANEL ROUTES (Strictly protected by signed HttpOnly tb_admin_session cookie) ----
   app.get('/admin/overview', async (c) => {
-    const repo = c.get('repo');
-    const overview = await repo.getAdminOverview();
+    const overview = await c.get('repo').getAdminOverview();
     return c.json({ overview });
   });
 
+  // Connect / Set Telegram Bot Webhook pointing to <current_origin>/api/bot/webhook
+  app.post('/admin/bot/connect-webhook', async (c) => {
+    const repo = c.get('repo');
+    const env = c.get('env');
+    const actor = c.get('user').tg_user_id;
+    const body = (await c.req.json().catch(() => ({}))) as { bot_token?: string };
+
+    if (body.bot_token && body.bot_token.trim() && !body.bot_token.includes('••')) {
+      const encrypted = await encryptSecret(body.bot_token.trim(), env);
+      await repo.upsertSetting('bot_token', encrypted, true, actor);
+    }
+
+    const storedBotToken = await repo.getSettingValue('bot_token');
+    const botToken = (await decryptSecret(storedBotToken, env)) || env.BOT_TOKEN || '';
+    if (!botToken.trim()) {
+      return c.json({ error: 'Enter and save your Telegram Bot Token first.' }, 400);
+    }
+
+    const config = await repo.getPublicConfig(env);
+    const origin = resolveSiteOrigin(c.req.raw, env, config.site_url);
+    const webhookUrl = `${origin}/api/bot/webhook`;
+
+    let webhookSecret = await decryptSecret(await repo.getSettingValue('bot_webhook_secret'), env);
+    if (!webhookSecret) {
+      webhookSecret = randomTokenHex(24);
+      const encryptedSecret = await encryptSecret(webhookSecret, env);
+      await repo.upsertSetting('bot_webhook_secret', encryptedSecret, true, actor);
+    }
+
+    try {
+      // Auto-discover bot username via getMe
+      let discoveredUsername = config.bot_username;
+      const meRes = await fetch(`https://api.telegram.org/bot${botToken.trim()}/getMe`, {
+        signal: AbortSignal.timeout(8000),
+      });
+      const meJson = (await meRes.json().catch(() => null)) as {
+        ok?: boolean;
+        result?: { username?: string };
+      } | null;
+      if (meRes.ok && meJson?.ok && meJson.result?.username) {
+        discoveredUsername = meJson.result.username;
+        await repo.upsertSetting('bot_username', discoveredUsername, false, actor);
+      }
+
+      const whRes = await fetch(`https://api.telegram.org/bot${botToken.trim()}/setWebhook`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: webhookUrl,
+          secret_token: webhookSecret,
+          allowed_updates: ['message'],
+          drop_pending_updates: false,
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+
+      const whJson = (await whRes.json().catch(() => null)) as {
+        ok?: boolean;
+        description?: string;
+      } | null;
+
+      if (!whRes.ok || !whJson?.ok) {
+        await repo.upsertSetting('bot_webhook_connected', 'false', false, actor);
+        return c.json(
+          { error: whJson?.description || 'Telegram rejected the webhook URL. Verify your Bot Token and HTTPS origin.' },
+          400
+        );
+      }
+
+      await repo.upsertSetting('bot_webhook_connected', 'true', false, actor);
+      await repo.upsertSetting('bot_webhook_url', webhookUrl, false, actor);
+
+      return c.json({
+        ok: true,
+        connected: true,
+        webhook_url: webhookUrl,
+        bot_username: discoveredUsername,
+      });
+    } catch {
+      return c.json({ error: 'Unable to reach Telegram right now. Please try again.' }, 502);
+    }
+  });
+
+  // Admin Tasks CRUD (supports all 3 task types: auto_join, view_redirect, manual_ss)
   app.get('/admin/tasks', async (c) => {
     const tasks = await c.get('repo').listAllTasks();
     return c.json({ tasks });
+  });
+
+  app.post('/admin/tasks', async (c) => {
+    const repo = c.get('repo');
+    const actor = c.get('user').tg_user_id;
+    const parsed = createTaskSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message || 'Invalid task fields.' }, 400);
+    }
+
+    const safeUrl = sanitizeHttpUrl(parsed.data.target_url);
+    if (!safeUrl) {
+      return c.json({ error: 'Target URL must start with https:// or http://.' }, 400);
+    }
+
+    const taskType = parsed.data.task_type as TaskVerificationType;
+    const category = (parsed.data.category || defaultCategoryForType(taskType)) as TaskCategory;
+
+    try {
+      const task = await repo.createTask(
+        {
+          creator_tg_id: actor,
+          title: parsed.data.title,
+          description: parsed.data.description,
+          category,
+          task_type: taskType,
+          chat_id: parsed.data.chat_id ? parsed.data.chat_id.trim() : null,
+          target_url: safeUrl,
+          proof_instructions:
+            parsed.data.proof_instructions ||
+            (taskType === 'auto_join'
+              ? 'Join the Telegram channel/group and tap Verify.'
+              : taskType === 'view_redirect'
+              ? 'Tap Open Post to view and earn instantly.'
+              : 'Upload a screenshot showing completion.'),
+          reward_usdt: parsed.data.reward_usdt,
+          total_slots: parsed.data.total_slots,
+          auto_approve: taskType !== 'manual_ss',
+          skip_balance_debit: true,
+          featured: parsed.data.featured,
+        },
+        0
+      );
+      return c.json({ task }, 201);
+    } catch (err) {
+      return c.json({ error: errorMessage(err) }, 400);
+    }
   });
 
   app.patch('/admin/tasks/:id', async (c) => {
@@ -1040,10 +1619,30 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
     if (!Number.isInteger(id) || id <= 0 || !parsed.success) {
       return c.json({ error: 'Invalid task update.' }, 400);
     }
+
+    let safeUrl: string | undefined;
+    if (parsed.data.target_url !== undefined) {
+      const checked = sanitizeHttpUrl(parsed.data.target_url);
+      if (!checked) {
+        return c.json({ error: 'Target URL must start with https:// or http://.' }, 400);
+      }
+      safeUrl = checked;
+    }
+
     const task = await c.get('repo').updateTask(id, {
       status: parsed.data.status as TaskStatus | undefined,
       featured:
         parsed.data.featured === undefined ? undefined : parsed.data.featured ? 1 : 0,
+      title: parsed.data.title,
+      description: parsed.data.description,
+      category: parsed.data.category as TaskCategory | undefined,
+      task_type: parsed.data.task_type as TaskVerificationType | undefined,
+      chat_id: parsed.data.chat_id,
+      target_url: safeUrl,
+      proof_instructions: parsed.data.proof_instructions,
+      reward_usdt: parsed.data.reward_usdt,
+      total_slots: parsed.data.total_slots,
+      remaining_slots: parsed.data.remaining_slots,
     });
     if (!task) return c.json({ error: 'Task not found.' }, 404);
     return c.json({ task });
@@ -1060,6 +1659,43 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
     }
   });
 
+  // Admin Submissions Review Queue (Manual Screenshot Proof Approval/Rejection)
+  app.get('/admin/submissions', async (c) => {
+    const statusParam = c.req.query('status') as SubmissionStatus | undefined;
+    const validStatus =
+      statusParam && ['pending', 'approved', 'rejected'].includes(statusParam)
+        ? statusParam
+        : undefined;
+    const submissions = await c.get('repo').listAllSubmissions(validStatus);
+    return c.json({ submissions });
+  });
+
+  app.post('/admin/submissions/:id/review', async (c) => {
+    const id = Number(c.req.param('id'));
+    if (!Number.isInteger(id) || id <= 0) {
+      return c.json({ error: 'Invalid submission ID.' }, 400);
+    }
+    const parsed = reviewSubmissionSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid review decision.' }, 400);
+    }
+    const repo = c.get('repo');
+    const config = await repo.getPublicConfig(c.get('env'));
+    try {
+      const submission = await repo.reviewSubmission(
+        id,
+        c.get('user').tg_user_id,
+        true,
+        parsed.data.decision,
+        parsed.data.note || null,
+        config.referral_bonus_percent
+      );
+      return c.json({ submission });
+    } catch (err) {
+      return c.json({ error: errorMessage(err) }, 400);
+    }
+  });
+
   app.get('/admin/users', async (c) => {
     const q = c.req.query('q') || '';
     const users = await c.get('repo').listUsers(q, 150);
@@ -1068,7 +1704,9 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
 
   app.post('/admin/users/:tgId/adjust', async (c) => {
     const tgId = c.req.param('tgId');
-    if (!isValidTgId(tgId)) return c.json({ error: 'Invalid Telegram ID.' }, 400);
+    if (!isValidTgId(tgId) && !/^g_[a-zA-Z0-9]{4,32}$/.test(tgId)) {
+      return c.json({ error: 'Invalid user ID.' }, 400);
+    }
     const parsed = adminAdjustSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) {
       return c.json({ error: parsed.error.issues[0]?.message || 'Invalid adjustment.' }, 400);
@@ -1092,7 +1730,9 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
 
   app.post('/admin/users/:tgId/ban', async (c) => {
     const tgId = c.req.param('tgId');
-    if (!isValidTgId(tgId)) return c.json({ error: 'Invalid Telegram ID.' }, 400);
+    if (!isValidTgId(tgId) && !/^g_[a-zA-Z0-9]{4,32}$/.test(tgId)) {
+      return c.json({ error: 'Invalid user ID.' }, 400);
+    }
     const body = await c.req.json().catch(() => ({}));
     const banned = Boolean(body?.banned);
     const updated = await c.get('repo').setUserBan(tgId, banned);
@@ -1468,4 +2108,3 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
 
   return app;
 }
-

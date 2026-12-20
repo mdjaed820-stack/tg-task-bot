@@ -15,6 +15,7 @@ import { useTelegramSession } from './TelegramProvider';
 import { apiRequest } from '@/lib/api-client';
 import {
   CATEGORY_LABELS,
+  TASK_TYPE_LABELS,
   formatUsdt,
   type TaskRecord,
 } from '@/lib/types';
@@ -228,7 +229,7 @@ export function HomeView() {
                       <span aria-hidden="true" className="mx-1.5 text-slate-600">
                         ·
                       </span>
-                      <span>{task.auto_approve === 1 ? 'Auto payout' : 'Creator review'}</span>
+                      <span>{TASK_TYPE_LABELS[task.task_type || 'manual_ss']}</span>
                     </p>
                   </div>
 

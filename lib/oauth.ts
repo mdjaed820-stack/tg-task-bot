@@ -21,6 +21,7 @@ const pendingStates = (globalOAuth.__tbGoogleOAuthStates ??= new Map());
 
 export const OAUTH_NONCE_COOKIE = 'tb_google_oauth_nonce';
 export const SESSION_COOKIE_NAME = 'tb_session';
+export const ADMIN_SESSION_COOKIE_NAME = 'tb_admin_session';
 
 export function resolveSiteOrigin(
   request: Request,

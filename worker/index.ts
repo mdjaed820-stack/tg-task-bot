@@ -1,4 +1,5 @@
 import { createTaskBotApp } from '../lib/api/hono-app';
+import { handleViewRedirect } from '../lib/api/redirect-handler';
 import type { TaskBotEnv } from '../lib/db/types';
 
 interface WorkerEnv extends TaskBotEnv {
@@ -10,6 +11,14 @@ interface WorkerEnv extends TaskBotEnv {
 const workerHandler = {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const url = new URL(request.url);
+
+    // Handle Views Verify redirects directly on the Worker edge: GET /go/:taskId?uid=<telegram_id>
+    if (request.method === 'GET' && url.pathname.startsWith('/go/')) {
+      const taskId = url.pathname.slice(4).replace(/\/+$/, '');
+      if (taskId && !taskId.includes('/')) {
+        return handleViewRedirect(request, taskId, env);
+      }
+    }
 
     // Route all API traffic directly through Hono v5 + Cloudflare D1
     if (url.pathname.startsWith('/api/')) {

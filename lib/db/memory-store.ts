@@ -21,6 +21,7 @@ import type {
   GoogleProfileInput,
   TaskBotEnv,
   TaskBotRepository,
+  UpdateTaskPatch,
 } from './types';
 
 function nowSql(): string {
@@ -37,6 +38,7 @@ interface MemoryState {
   users: Map<string, UserRecord>;
   tasks: Map<number, TaskRecord>;
   submissions: Map<number, TaskSubmissionRecord>;
+  clicks: Set<string>;
   deposits: Map<number, DepositRecord>;
   withdrawals: Map<number, WithdrawalRecord>;
   transactions: TransactionRecord[];
@@ -44,322 +46,10 @@ interface MemoryState {
   settings: Map<string, SettingItem>;
 }
 
+// Local development-only store when running outside Cloudflare D1.
+// Starts clean with default settings (zero hardcoded demo records).
 function createInitialState(): MemoryState {
   const ts = nowSql();
-  const earlier = new Date(Date.now() - 1000 * 60 * 60 * 5).toISOString().replace('T', ' ').slice(0, 19);
-  const yesterday = new Date(Date.now() - 1000 * 60 * 60 * 26).toISOString().replace('T', ' ').slice(0, 19);
-  const twoDaysAgo = new Date(Date.now() - 1000 * 60 * 60 * 54).toISOString().replace('T', ' ').slice(0, 19);
-
-  const users = new Map<string, UserRecord>();
-  users.set('749201884', {
-    id: 1,
-    tg_user_id: '749201884',
-    username: 'ariyan_dev',
-    first_name: 'Ariyan',
-    last_name: 'Rahman',
-    photo_url: null,
-    wallet_balance: 48.75,
-    total_earned: 86.25,
-    total_spent: 37.5,
-    tasks_completed: 14,
-    tasks_posted: 2,
-    referred_by: null,
-    referral_earnings: 6.4,
-    referral_count: 3,
-    is_banned: 0,
-    last_seen_at: ts,
-    created_at: twoDaysAgo,
-    updated_at: ts,
-  });
-  users.set('518290341', {
-    id: 2,
-    tg_user_id: '518290341',
-    username: 'nadia_k',
-    first_name: 'Nadia',
-    last_name: 'Karim',
-    photo_url: null,
-    wallet_balance: 124.5,
-    total_earned: 42.0,
-    total_spent: 95.0,
-    tasks_completed: 9,
-    tasks_posted: 4,
-    referred_by: '749201884',
-    referral_earnings: 2.1,
-    referral_count: 1,
-    is_banned: 0,
-    last_seen_at: earlier,
-    created_at: twoDaysAgo,
-    updated_at: earlier,
-  });
-  users.set('904112783', {
-    id: 3,
-    tg_user_id: '904112783',
-    username: 'tanvir_x',
-    first_name: 'Tanvir',
-    last_name: 'Hasan',
-    photo_url: null,
-    wallet_balance: 19.2,
-    total_earned: 31.8,
-    total_spent: 12.6,
-    tasks_completed: 11,
-    tasks_posted: 1,
-    referred_by: '749201884',
-    referral_earnings: 0,
-    referral_count: 0,
-    is_banned: 0,
-    last_seen_at: yesterday,
-    created_at: yesterday,
-    updated_at: yesterday,
-  });
-
-  const tasks = new Map<number, TaskRecord>();
-  const seedTasks: TaskRecord[] = [
-    {
-      id: 1,
-      creator_tg_id: '518290341',
-      title: 'Join Obsidian Alpha Signals Channel',
-      description: 'Subscribe to our daily market briefing channel on Telegram and stay joined for 24 hours.',
-      category: 'telegram_join',
-      target_url: 'https://t.me/TaskBotAlphaDemo',
-      proof_instructions: 'Submit your @username after joining the channel.',
-      reward_usdt: 0.45,
-      total_slots: 120,
-      remaining_slots: 47,
-      completed_slots: 73,
-      budget_usdt: 54.0,
-      auto_approve: 0,
-      featured: 1,
-      status: 'active',
-      created_at: yesterday,
-      updated_at: earlier,
-    },
-    {
-      id: 2,
-      creator_tg_id: '904112783',
-      title: 'Read Cloud Edge Latency Guide',
-      description: 'Open the benchmark post, scroll to the bottom, and note the final p95 latency figure.',
-      category: 'visit_link',
-      target_url: 'https://developers.cloudflare.com/workers/',
-      proof_instructions: 'Paste the summary phrase from the guide footer.',
-      reward_usdt: 0.35,
-      total_slots: 80,
-      remaining_slots: 34,
-      completed_slots: 46,
-      budget_usdt: 28.0,
-      auto_approve: 1,
-      featured: 1,
-      status: 'active',
-      created_at: yesterday,
-      updated_at: earlier,
-    },
-    {
-      id: 3,
-      creator_tg_id: '518290341',
-      title: 'Follow TakaPay Updates on X',
-      description: 'Follow the official announcement feed and like the pinned release post.',
-      category: 'follow_social',
-      target_url: 'https://x.com/example_takapay',
-      proof_instructions: 'Submit your X handle or reply link.',
-      reward_usdt: 0.6,
-      total_slots: 60,
-      remaining_slots: 29,
-      completed_slots: 31,
-      budget_usdt: 36.0,
-      auto_approve: 0,
-      featured: 1,
-      status: 'active',
-      created_at: twoDaysAgo,
-      updated_at: yesterday,
-    },
-    {
-      id: 4,
-      creator_tg_id: '749201884',
-      title: 'Join Task Bot Community Group',
-      description: 'Join our verified community hub and say hello with your favorite task type.',
-      category: 'telegram_join',
-      target_url: 'https://t.me/TaskBotCommunityDemo',
-      proof_instructions: 'Share your Telegram @username used to join.',
-      reward_usdt: 0.25,
-      total_slots: 100,
-      remaining_slots: 82,
-      completed_slots: 18,
-      budget_usdt: 25.0,
-      auto_approve: 0,
-      featured: 0,
-      status: 'active',
-      created_at: yesterday,
-      updated_at: earlier,
-    },
-    {
-      id: 5,
-      creator_tg_id: '518290341',
-      title: 'Test Mini App Referral Flow',
-      description: 'Open the preview page, copy your referral link format, and verify dark mode rendering.',
-      category: 'app_action',
-      target_url: 'https://t.me/TaskBotApp',
-      proof_instructions: 'Write a 1-sentence confirmation note from the screen.',
-      reward_usdt: 0.85,
-      total_slots: 40,
-      remaining_slots: 16,
-      completed_slots: 24,
-      budget_usdt: 34.0,
-      auto_approve: 0,
-      featured: 0,
-      status: 'active',
-      created_at: earlier,
-      updated_at: ts,
-    },
-    {
-      id: 6,
-      creator_tg_id: '749201884',
-      title: 'Share Announcement in One Group',
-      description: 'Forward our pinned mini app launch post to an active crypto or tech group.',
-      category: 'other',
-      target_url: 'https://t.me/TaskBotAnnouncementsDemo',
-      proof_instructions: 'Paste the forwarded message link.',
-      reward_usdt: 0.5,
-      total_slots: 25,
-      remaining_slots: 19,
-      completed_slots: 6,
-      budget_usdt: 12.5,
-      auto_approve: 0,
-      featured: 0,
-      status: 'active',
-      created_at: earlier,
-      updated_at: ts,
-    },
-  ];
-  for (const t of seedTasks) tasks.set(t.id, t);
-
-  const submissions = new Map<number, TaskSubmissionRecord>();
-  submissions.set(1, {
-    id: 1,
-    task_id: 4,
-    worker_tg_id: '518290341',
-    creator_tg_id: '749201884',
-    proof_text: '@nadia_k — Joined and introduced myself in General.',
-    proof_url: 'https://t.me/TaskBotCommunityDemo/412',
-    reward_usdt: 0.25,
-    status: 'pending',
-    review_note: null,
-    reviewed_at: null,
-    created_at: earlier,
-    updated_at: earlier,
-  });
-  submissions.set(2, {
-    id: 2,
-    task_id: 6,
-    worker_tg_id: '904112783',
-    creator_tg_id: '749201884',
-    proof_text: 'Shared in @WorkersDevBuilders group.',
-    proof_url: 'https://t.me/WorkersDevBuilders/981',
-    reward_usdt: 0.5,
-    status: 'pending',
-    review_note: null,
-    reviewed_at: null,
-    created_at: ts,
-    updated_at: ts,
-  });
-
-  const deposits = new Map<number, DepositRecord>();
-  deposits.set(1, {
-    id: 1,
-    tg_user_id: '749201884',
-    amount_usdt: 50.0,
-    currency: 'USDT_BEP20',
-    method: 'takapay_bep20',
-    provider_payment_id: 'tp_live_89124a',
-    checkout_url: null,
-    deposit_address: '0x71C7656EC7ab88b098defB751B7401B5f6d8976F',
-    tx_hash: '0x4a9e8f12c0b3417a55e11c8a91d20b6e33c1f40988ab712c9a12d5432e8f9a10',
-    status: 'confirmed',
-    meta_json: null,
-    confirmed_at: twoDaysAgo,
-    created_at: twoDaysAgo,
-    updated_at: twoDaysAgo,
-  });
-
-  const withdrawals = new Map<number, WithdrawalRecord>();
-  withdrawals.set(1, {
-    id: 1,
-    tg_user_id: '518290341',
-    amount_usdt: 15.0,
-    fee_usdt: 0.3,
-    net_amount_usdt: 14.7,
-    bep20_address: '0x3a8F12b90c6e5D418A2B7cE9F0112aC44B7d9021',
-    tx_hash: null,
-    status: 'pending',
-    admin_note: null,
-    processed_at: null,
-    created_at: earlier,
-    updated_at: earlier,
-  });
-  withdrawals.set(2, {
-    id: 2,
-    tg_user_id: '749201884',
-    amount_usdt: 20.0,
-    fee_usdt: 0.4,
-    net_amount_usdt: 19.6,
-    bep20_address: '0x94D281e54F1c9920B7a2A11d6E5C0a908F11b320',
-    tx_hash: '0x8b11e409c3a7129f66d08e2c5a1f3b8970c21d4e5f6a7b8c9d0e1f2a3b4c5d6e',
-    status: 'approved',
-    admin_note: 'Paid via BNB Smart Chain',
-    processed_at: yesterday,
-    created_at: yesterday,
-    updated_at: yesterday,
-  });
-
-  const transactions: TransactionRecord[] = [
-    {
-      id: 4,
-      tg_user_id: '749201884',
-      type: 'referral_bonus',
-      direction: 'credit',
-      amount_usdt: 2.1,
-      balance_after: 48.75,
-      reference_type: 'user',
-      reference_id: '518290341',
-      description: 'Referral bonus (5%) from @nadia_k task earnings',
-      created_at: earlier,
-    },
-    {
-      id: 3,
-      tg_user_id: '749201884',
-      type: 'task_escrow',
-      direction: 'debit',
-      amount_usdt: 12.5,
-      balance_after: 46.65,
-      reference_type: 'task',
-      reference_id: '6',
-      description: 'Escrow funded: Share Announcement in One Group (25 slots)',
-      created_at: earlier,
-    },
-    {
-      id: 2,
-      tg_user_id: '749201884',
-      type: 'task_reward',
-      direction: 'credit',
-      amount_usdt: 9.15,
-      balance_after: 59.15,
-      reference_type: 'submission',
-      reference_id: 'batch',
-      description: 'Approved task payouts settled',
-      created_at: yesterday,
-    },
-    {
-      id: 1,
-      tg_user_id: '749201884',
-      type: 'deposit',
-      direction: 'credit',
-      amount_usdt: 50.0,
-      balance_after: 50.0,
-      reference_type: 'deposit',
-      reference_id: '1',
-      description: 'USDT (BEP20) deposit confirmed via TakaPay',
-      created_at: twoDaysAgo,
-    },
-  ];
-
   const settings = new Map<string, SettingItem>();
   const defaultSettings: Array<[string, string, number]> = [
     ['min_deposit_usdt', '5', 0],
@@ -369,16 +59,19 @@ function createInitialState(): MemoryState {
     ['platform_fee_percent', '0', 0],
     ['support_handle', 'TaskBotSupport', 0],
     ['bot_username', 'TaskBotApp', 0],
-    ['bep20_deposit_address', '0x71C7656EC7ab88b098defB751B7401B5f6d8976F', 0],
+    ['bep20_deposit_address', '', 0],
     ['payment_gateway_url', '', 0],
     ['payment_gateway_api_key', '', 1],
     ['bot_token', '', 1],
+    ['bot_webhook_connected', 'false', 0],
+    ['bot_webhook_url', '', 0],
+    ['bot_webhook_secret', '', 1],
     ['site_url', '', 0],
     ['site_name', 'Task Bot', 0],
     ['site_tagline', 'Instant micro-tasks and USDT rewards', 0],
     ['site_logo_url', '', 0],
     ['site_favicon_url', '', 0],
-    ['google_login_enabled', 'true', 0],
+    ['google_login_enabled', 'false', 0],
     ['google_client_id', '', 0],
     ['google_client_secret', '', 1],
   ];
@@ -387,30 +80,31 @@ function createInitialState(): MemoryState {
   }
 
   return {
-    nextUserId: 4,
-    nextTaskId: 7,
-    nextSubmissionId: 3,
-    nextDepositId: 2,
-    nextWithdrawalId: 3,
-    nextTxId: 5,
-    users,
-    tasks,
-    submissions,
-    deposits,
-    withdrawals,
-    transactions,
-    usedBep20Txs: new Set(['0x4a9e8f12c0b3417a55e11c8a91d20b6e33c1f40988ab712c9a12d5432e8f9a10']),
+    nextUserId: 1,
+    nextTaskId: 1,
+    nextSubmissionId: 1,
+    nextDepositId: 1,
+    nextWithdrawalId: 1,
+    nextTxId: 1,
+    users: new Map(),
+    tasks: new Map(),
+    submissions: new Map(),
+    clicks: new Set(),
+    deposits: new Map(),
+    withdrawals: new Map(),
+    transactions: [],
+    usedBep20Txs: new Set(),
     settings,
   };
 }
 
-const globalForTaskBot = globalThis as unknown as { __taskBotMemoryState?: MemoryState };
+const globalForTaskBot = globalThis as unknown as { __taskBotMemoryStateV2?: MemoryState };
 
 function getState(): MemoryState {
-  if (!globalForTaskBot.__taskBotMemoryState) {
-    globalForTaskBot.__taskBotMemoryState = createInitialState();
+  if (!globalForTaskBot.__taskBotMemoryStateV2) {
+    globalForTaskBot.__taskBotMemoryStateV2 = createInitialState();
   }
-  return globalForTaskBot.__taskBotMemoryState;
+  return globalForTaskBot.__taskBotMemoryStateV2;
 }
 
 export class MemoryTaskBotRepository implements TaskBotRepository {
@@ -476,6 +170,7 @@ export class MemoryTaskBotRepository implements TaskBotRepository {
       referral_earnings: 0,
       referral_count: 0,
       is_banned: 0,
+      auth_provider: 'telegram',
       last_seen_at: ts,
       created_at: ts,
       updated_at: ts,
@@ -551,7 +246,8 @@ export class MemoryTaskBotRepository implements TaskBotRepository {
         return (
           u.tg_user_id.includes(q) ||
           u.first_name.toLowerCase().includes(q) ||
-          (u.username || '').toLowerCase().includes(q)
+          (u.username || '').toLowerCase().includes(q) ||
+          (u.email || '').toLowerCase().includes(q)
         );
       })
       .sort((a, b) => b.created_at.localeCompare(a.created_at))
@@ -628,7 +324,8 @@ export class MemoryTaskBotRepository implements TaskBotRepository {
     }
     return {
       ...t,
-      creator_name: creator?.first_name ?? 'Creator',
+      task_type: t.task_type || 'manual_ss',
+      creator_name: creator?.first_name ?? 'Admin',
       creator_username: creator?.username ?? null,
       my_submission_status: mySubmissionStatus,
       pending_submissions: pendingSubmissions,
@@ -671,12 +368,12 @@ export class MemoryTaskBotRepository implements TaskBotRepository {
   async createTask(input: CreateTaskInput, feePercent: number): Promise<TaskRecord> {
     const state = getState();
     const creator = state.users.get(input.creator_tg_id);
-    if (!creator) throw new Error('Account not found.');
+    if (!input.skip_balance_debit && !creator) throw new Error('Account not found.');
 
     const baseCost = roundUsdt(input.reward_usdt * input.total_slots);
     const fee = roundUsdt((baseCost * Math.max(0, feePercent)) / 100);
     const totalCost = roundUsdt(baseCost + fee);
-    if (creator.wallet_balance < totalCost) {
+    if (!input.skip_balance_debit && creator && creator.wallet_balance < totalCost) {
       throw new Error(`Insufficient balance. Need ${totalCost.toFixed(2)} USDT.`);
     }
 
@@ -688,6 +385,8 @@ export class MemoryTaskBotRepository implements TaskBotRepository {
       title: input.title,
       description: input.description,
       category: input.category,
+      task_type: input.task_type,
+      chat_id: input.chat_id ?? null,
       target_url: input.target_url,
       proof_instructions: input.proof_instructions,
       reward_usdt: roundUsdt(input.reward_usdt),
@@ -696,44 +395,54 @@ export class MemoryTaskBotRepository implements TaskBotRepository {
       completed_slots: 0,
       budget_usdt: baseCost,
       auto_approve: input.auto_approve ? 1 : 0,
-      featured: 0,
+      featured: input.featured ? 1 : 0,
       status: 'active',
       created_at: ts,
       updated_at: ts,
     };
 
-    creator.wallet_balance = roundUsdt(creator.wallet_balance - totalCost);
-    creator.total_spent = roundUsdt(creator.total_spent + totalCost);
-    creator.tasks_posted += 1;
-    creator.updated_at = ts;
+    if (!input.skip_balance_debit && creator) {
+      creator.wallet_balance = roundUsdt(creator.wallet_balance - totalCost);
+      creator.total_spent = roundUsdt(creator.total_spent + totalCost);
+      creator.tasks_posted += 1;
+      creator.updated_at = ts;
+
+      this.pushTx(
+        state,
+        creator.tg_user_id,
+        'task_escrow',
+        'debit',
+        totalCost,
+        creator.wallet_balance,
+        `Task funded: ${task.title} (${task.total_slots} slots)`,
+        'task',
+        String(id)
+      );
+    }
+
     state.tasks.set(id, task);
-
-    this.pushTx(
-      state,
-      creator.tg_user_id,
-      'task_escrow',
-      'debit',
-      totalCost,
-      creator.wallet_balance,
-      `Task funded: ${task.title} (${task.total_slots} slots)`,
-      'task',
-      String(id)
-    );
-
-    return this.hydrateTask(state, task, creator.tg_user_id);
+    return this.hydrateTask(state, task, input.creator_tg_id);
   }
 
-  async updateTask(
-    id: number,
-    patch: Partial<Pick<TaskRecord, 'status' | 'featured' | 'title' | 'reward_usdt'>>
-  ): Promise<TaskRecord | null> {
+  async updateTask(id: number, patch: UpdateTaskPatch): Promise<TaskRecord | null> {
     const state = getState();
     const task = state.tasks.get(id);
     if (!task) return null;
     if (patch.status) task.status = patch.status;
     if (patch.featured !== undefined) task.featured = patch.featured;
     if (patch.title) task.title = patch.title;
+    if (patch.description !== undefined) task.description = patch.description;
+    if (patch.category) task.category = patch.category;
+    if (patch.task_type) task.task_type = patch.task_type;
+    if (patch.chat_id !== undefined) task.chat_id = patch.chat_id;
+    if (patch.target_url) task.target_url = patch.target_url;
+    if (patch.proof_instructions) task.proof_instructions = patch.proof_instructions;
     if (patch.reward_usdt && patch.reward_usdt > 0) task.reward_usdt = roundUsdt(patch.reward_usdt);
+    if (patch.total_slots && patch.total_slots > 0) task.total_slots = patch.total_slots;
+    if (patch.remaining_slots !== undefined && patch.remaining_slots >= 0) {
+      task.remaining_slots = patch.remaining_slots;
+    }
+    task.budget_usdt = roundUsdt(task.reward_usdt * task.total_slots);
     task.updated_at = nowSql();
     return this.hydrateTask(state, task);
   }
@@ -753,7 +462,7 @@ export class MemoryTaskBotRepository implements TaskBotRepository {
     task.status = 'cancelled';
     task.remaining_slots = 0;
     task.updated_at = nowSql();
-    if (refund > 0) {
+    if (refund > 0 && !isAdmin) {
       await this.adjustUserBalance(
         task.creator_tg_id,
         refund,
@@ -763,7 +472,7 @@ export class MemoryTaskBotRepository implements TaskBotRepository {
         String(id)
       );
     }
-    return { refunded: refund };
+    return { refunded: isAdmin ? 0 : refund };
   }
 
   private hydrateSubmission(state: MemoryState, s: TaskSubmissionRecord): TaskSubmissionRecord {
@@ -773,9 +482,63 @@ export class MemoryTaskBotRepository implements TaskBotRepository {
       ...s,
       task_title: task?.title ?? `Task #${s.task_id}`,
       task_category: task?.category,
+      task_type: task?.task_type,
       worker_name: worker?.first_name ?? 'Member',
       worker_username: worker?.username ?? null,
     };
+  }
+
+  async recordTaskClick(taskId: number, tgUserId: string): Promise<void> {
+    getState().clicks.add(`${taskId}:${tgUserId}`);
+  }
+
+  async completeVerifiedTask(
+    taskId: number,
+    workerTgId: string,
+    proofText: string,
+    referralBonusPercent: number
+  ): Promise<{ submission: TaskSubmissionRecord; already_completed: boolean }> {
+    const state = getState();
+    for (const existing of state.submissions.values()) {
+      if (existing.task_id === taskId && existing.worker_tg_id === workerTgId) {
+        return { submission: this.hydrateSubmission(state, existing), already_completed: true };
+      }
+    }
+
+    const task = state.tasks.get(taskId);
+    if (!task || task.status !== 'active') throw new Error('Task is no longer active.');
+    if (task.remaining_slots <= 0) throw new Error('All slots for this task are filled.');
+
+    const ts = nowSql();
+    const id = state.nextSubmissionId++;
+    const sub: TaskSubmissionRecord = {
+      id,
+      task_id: taskId,
+      worker_tg_id: workerTgId,
+      creator_tg_id: task.creator_tg_id,
+      proof_text: proofText,
+      proof_url: null,
+      proof_image_base64: null,
+      reward_usdt: task.reward_usdt,
+      status: 'pending',
+      review_note: null,
+      reviewed_at: null,
+      created_at: ts,
+      updated_at: ts,
+    };
+    state.submissions.set(id, sub);
+    task.remaining_slots = Math.max(0, task.remaining_slots - 1);
+    task.updated_at = ts;
+
+    const approved = await this.reviewSubmission(
+      id,
+      task.creator_tg_id,
+      true,
+      'approved',
+      'Verified automatically',
+      referralBonusPercent
+    );
+    return { submission: approved, already_completed: false };
   }
 
   async submitTaskProof(
@@ -783,12 +546,12 @@ export class MemoryTaskBotRepository implements TaskBotRepository {
     workerTgId: string,
     proofText: string,
     proofUrl: string | null,
-    referralBonusPercent: number
+    referralBonusPercent: number,
+    proofImageBase64?: string | null
   ): Promise<TaskSubmissionRecord> {
     const state = getState();
     const task = state.tasks.get(taskId);
     if (!task || task.status !== 'active') throw new Error('Task is no longer active.');
-    if (task.creator_tg_id === workerTgId) throw new Error('You cannot complete your own task.');
     if (task.remaining_slots <= 0) throw new Error('All slots for this task are filled.');
 
     for (const existing of state.submissions.values()) {
@@ -806,6 +569,7 @@ export class MemoryTaskBotRepository implements TaskBotRepository {
       creator_tg_id: task.creator_tg_id,
       proof_text: proofText,
       proof_url: proofUrl,
+      proof_image_base64: proofImageBase64 ?? null,
       reward_usdt: task.reward_usdt,
       status: 'pending',
       review_note: null,
@@ -817,7 +581,7 @@ export class MemoryTaskBotRepository implements TaskBotRepository {
     task.remaining_slots = Math.max(0, task.remaining_slots - 1);
     task.updated_at = ts;
 
-    if (task.auto_approve === 1) {
+    if (task.auto_approve === 1 && task.task_type !== 'manual_ss') {
       return this.reviewSubmission(id, task.creator_tg_id, true, 'approved', 'Auto-approved', referralBonusPercent);
     }
 
@@ -833,6 +597,18 @@ export class MemoryTaskBotRepository implements TaskBotRepository {
       .filter((s) => s.creator_tg_id === creatorTgId)
       .filter((s) => (status ? s.status === status : true))
       .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .map((s) => this.hydrateSubmission(state, s));
+  }
+
+  async listAllSubmissions(status?: SubmissionStatus): Promise<TaskSubmissionRecord[]> {
+    const state = getState();
+    return Array.from(state.submissions.values())
+      .filter((s) => (status ? s.status === status : true))
+      .sort((a, b) => {
+        if (a.status === 'pending' && b.status !== 'pending') return -1;
+        if (a.status !== 'pending' && b.status === 'pending') return 1;
+        return b.created_at.localeCompare(a.created_at);
+      })
       .map((s) => this.hydrateSubmission(state, s));
   }
 
@@ -1145,6 +921,7 @@ export class MemoryTaskBotRepository implements TaskBotRepository {
       (await this.getSettingValue('google_client_id')) || env.GOOGLE_CLIENT_ID || '';
     const googleClientSecret =
       (await this.getSettingValue('google_client_secret')) || env.GOOGLE_CLIENT_SECRET || '';
+    const webhookConnected = (await this.getSettingValue('bot_webhook_connected')) === 'true';
 
     return {
       min_deposit_usdt: await getNum('min_deposit_usdt', 5),
@@ -1163,6 +940,7 @@ export class MemoryTaskBotRepository implements TaskBotRepository {
       site_url: siteUrl,
       google_login_enabled: googleEnabledRaw === 'true',
       google_configured: Boolean(googleClientId.trim() && googleClientSecret.trim()),
+      bot_webhook_connected: webhookConnected,
     };
   }
 
@@ -1175,6 +953,10 @@ export class MemoryTaskBotRepository implements TaskBotRepository {
         activeTasks += 1;
         totalTaskEscrow += t.remaining_slots * t.reward_usdt;
       }
+    }
+    let pendingSubmissions = 0;
+    for (const s of state.submissions.values()) {
+      if (s.status === 'pending') pendingSubmissions += 1;
     }
     let pendingDeposits = 0;
     let totalDeposits = 0;
@@ -1192,6 +974,7 @@ export class MemoryTaskBotRepository implements TaskBotRepository {
     return {
       total_users: state.users.size,
       active_tasks: activeTasks,
+      pending_submissions: pendingSubmissions,
       pending_withdrawals: pendingWithdrawals,
       pending_deposits: pendingDeposits,
       total_deposits_usdt: roundUsdt(totalDeposits),

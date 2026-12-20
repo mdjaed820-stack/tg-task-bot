@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { AnimatePresence, motion } from 'motion/react';
@@ -12,17 +12,27 @@ import {
   ClipboardCheck,
   AlertCircle,
   Send,
+  ShieldCheck,
+  Eye,
+  Camera,
+  Upload,
+  Loader2,
+  CheckCircle2,
+  ZoomIn,
 } from 'lucide-react';
 import { useTelegramSession } from './TelegramProvider';
 import { apiRequest, openExternalUrl } from '@/lib/api-client';
+import { compressScreenshotToBase64 } from '@/lib/image-compress';
 import {
   CATEGORY_LABELS,
+  TASK_TYPE_LABELS,
   formatRelativeDate,
   formatUsdt,
   roundUsdt,
   type TaskCategory,
   type TaskRecord,
   type TaskSubmissionRecord,
+  type TaskVerificationType,
 } from '@/lib/types';
 import { CategoryIcon, StatusText } from './TaskMeta';
 
@@ -31,7 +41,7 @@ type MainTab = 'earn' | 'post' | 'mine';
 const CATEGORY_FILTERS: Array<{ value: string; label: string }> = [
   { value: 'all', label: 'All' },
   { value: 'telegram_join', label: 'Telegram' },
-  { value: 'visit_link', label: 'Visit Link' },
+  { value: 'visit_link', label: 'Visit Post' },
   { value: 'follow_social', label: 'Social' },
   { value: 'app_action', label: 'App Action' },
   { value: 'other', label: 'Custom' },
@@ -39,7 +49,7 @@ const CATEGORY_FILTERS: Array<{ value: string; label: string }> = [
 
 export function TasksView() {
   const searchParams = useSearchParams();
-  const { user, config, updateUser, notify } = useTelegramSession();
+  const { user, config, updateUser, refreshSession, notify } = useTelegramSession();
 
   const initialTab = useMemo<MainTab>(() => {
     const t = searchParams.get('tab');
@@ -54,15 +64,28 @@ export function TasksView() {
   const [reviewQueue, setReviewQueue] = useState<TaskSubmissionRecord[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Proof submission sheet state
+  // Auto-join verify & view redirect state
+  const [verifyingTaskId, setVerifyingTaskId] = useState<number | null>(null);
+  const [openingPostId, setOpeningPostId] = useState<number | null>(null);
+
+  // Manual screenshot proof submission sheet state
   const [selectedTask, setSelectedTask] = useState<TaskRecord | null>(null);
   const [proofText, setProofText] = useState('');
   const [proofUrl, setProofUrl] = useState('');
+  const [proofImageBase64, setProofImageBase64] = useState<string | null>(null);
+  const [proofImageSizeKb, setProofImageSizeKb] = useState<number | null>(null);
+  const [compressingImage, setCompressingImage] = useState(false);
   const [submittingProof, setSubmittingProof] = useState(false);
+  const screenshotInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Lightbox preview for My Posted Tasks submissions
+  const [lightboxImage, setLightboxImage] = useState<string | null>(null);
 
   // Post task form state
   const [title, setTitle] = useState('');
+  const [taskType, setTaskType] = useState<TaskVerificationType>('manual_ss');
   const [taskCategory, setTaskCategory] = useState<TaskCategory>('telegram_join');
+  const [chatId, setChatId] = useState('');
   const [targetUrl, setTargetUrl] = useState('');
   const [description, setDescription] = useState('');
   const [proofInstructions, setProofInstructions] = useState('');
@@ -81,26 +104,34 @@ export function TasksView() {
     }
   }, [searchParams]);
 
-  const loadEarnTasks = useCallback(async (cat: string) => {
-    setLoading(true);
-    try {
-      const qs = cat && cat !== 'all' ? `?category=${encodeURIComponent(cat)}` : '';
-      const res = await apiRequest<{ tasks: TaskRecord[] }>(`/api/tasks${qs}`);
-      setTasks(res.tasks);
+  const loadEarnTasks = useCallback(
+    async (cat: string) => {
+      setLoading(true);
+      try {
+        const qs = cat && cat !== 'all' ? `?category=${encodeURIComponent(cat)}` : '';
+        const res = await apiRequest<{ tasks: TaskRecord[] }>(`/api/tasks${qs}`);
+        setTasks(res.tasks);
 
-      const requestedId = Number(searchParams.get('task'));
-      if (requestedId > 0) {
-        const match = res.tasks.find((item) => item.id === requestedId);
-        if (match && !match.my_submission_status && match.creator_tg_id !== user?.tg_user_id) {
-          setSelectedTask(match);
+        const requestedId = Number(searchParams.get('task'));
+        if (requestedId > 0) {
+          const match = res.tasks.find((item) => item.id === requestedId);
+          if (
+            match &&
+            match.task_type === 'manual_ss' &&
+            !match.my_submission_status &&
+            match.creator_tg_id !== user?.tg_user_id
+          ) {
+            setSelectedTask(match);
+          }
         }
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Failed to load tasks.', 'error');
+      } finally {
+        setLoading(false);
       }
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to load tasks.', 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [notify, searchParams, user?.tg_user_id]);
+    },
+    [notify, searchParams, user?.tg_user_id]
+  );
 
   const loadMyTasks = useCallback(async () => {
     setLoading(true);
@@ -128,6 +159,24 @@ export function TasksView() {
     }
   }, [tab, category, loadEarnTasks, loadMyTasks]);
 
+  // Refresh tasks/balance when returning to tab after opening a view_redirect post
+  useEffect(() => {
+    if (openingPostId === null) return;
+    const handleFocus = () => {
+      void Promise.all([loadEarnTasks(category), refreshSession()]);
+      setOpeningPostId(null);
+    };
+    window.addEventListener('focus', handleFocus);
+    const timer = window.setTimeout(() => {
+      void Promise.all([loadEarnTasks(category), refreshSession()]);
+      setOpeningPostId(null);
+    }, 3500);
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+      window.clearTimeout(timer);
+    };
+  }, [openingPostId, category, loadEarnTasks, refreshSession]);
+
   // Live campaign cost calculation
   const parsedReward = Math.max(0, Number(rewardUsdt) || 0);
   const parsedSlots = Math.max(0, Math.floor(Number(totalSlots) || 0));
@@ -140,11 +189,86 @@ export function TasksView() {
 
   const pendingReviewsCount = reviewQueue.filter((s) => s.status === 'pending').length;
 
+  function openProofModal(task: TaskRecord) {
+    setSelectedTask(task);
+    setProofText('');
+    setProofUrl('');
+    setProofImageBase64(null);
+    setProofImageSizeKb(null);
+  }
+
+  async function handleAutoJoinVerify(task: TaskRecord) {
+    setVerifyingTaskId(task.id);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        verified: boolean;
+        already_completed?: boolean;
+        user?: typeof user;
+      }>(`/api/tasks/${task.id}/verify-join`, {
+        method: 'POST',
+      });
+      if (res.user) updateUser(res.user);
+      notify(
+        res.already_completed
+          ? 'This task is already completed.'
+          : `Membership verified! +${formatUsdt(task.reward_usdt)} USDT credited instantly.`,
+        'success'
+      );
+      await loadEarnTasks(category);
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : 'Could not verify membership yet.',
+        'error'
+      );
+    } finally {
+      setVerifyingTaskId(null);
+    }
+  }
+
+  function handleOpenRedirectPost(task: TaskRecord) {
+    if (!user?.tg_user_id) {
+      notify('Please sign in first to earn from post views.', 'error');
+      return;
+    }
+    const origin =
+      typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin.replace(/\/+$/, '')
+        : '';
+    const redirectUrl = `${origin}/go/${task.id}?uid=${encodeURIComponent(user.tg_user_id)}`;
+    setOpeningPostId(task.id);
+    openExternalUrl(redirectUrl);
+    notify(`Opening post… +${formatUsdt(task.reward_usdt)} USDT will credit automatically.`, 'info');
+  }
+
+  async function handleScreenshotSelected(file: File | null) {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      notify('Please select an image screenshot (PNG, JPG, or WebP).', 'error');
+      return;
+    }
+    setCompressingImage(true);
+    try {
+      const compressed = await compressScreenshotToBase64(file, 600, 0.6);
+      setProofImageBase64(compressed.dataUrl);
+      setProofImageSizeKb(compressed.sizeKb);
+      notify(`Screenshot ready (${compressed.sizeKb} KB).`, 'success');
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : 'Could not compress screenshot.',
+        'error'
+      );
+    } finally {
+      setCompressingImage(false);
+      if (screenshotInputRef.current) screenshotInputRef.current.value = '';
+    }
+  }
+
   async function handleSubmitProof(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedTask) return;
-    if (proofText.trim().length < 2) {
-      notify('Enter proof details before submitting.', 'error');
+    if (!proofImageBase64 && proofText.trim().length < 2) {
+      notify('Upload a screenshot or enter proof details before submitting.', 'error');
       return;
     }
     setSubmittingProof(true);
@@ -154,8 +278,9 @@ export function TasksView() {
         {
           method: 'POST',
           body: JSON.stringify({
-            proof_text: proofText.trim(),
+            proof_text: proofText.trim() || 'Screenshot proof attached',
             proof_url: proofUrl.trim(),
+            proof_image_base64: proofImageBase64 || undefined,
           }),
         }
       );
@@ -163,12 +288,14 @@ export function TasksView() {
       notify(
         res.submission.status === 'approved'
           ? `Approved instantly. +${formatUsdt(res.submission.reward_usdt)} USDT added.`
-          : 'Proof submitted. Waiting for creator review.',
+          : 'Proof submitted! Your reward will be credited once approved.',
         'success'
       );
       setSelectedTask(null);
       setProofText('');
       setProofUrl('');
+      setProofImageBase64(null);
+      setProofImageSizeKb(null);
       await loadEarnTasks(category);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to submit proof.', 'error');
@@ -190,17 +317,26 @@ export function TasksView() {
         body: JSON.stringify({
           title: title.trim(),
           category: taskCategory,
+          task_type: taskType,
+          chat_id: taskType === 'auto_join' ? chatId.trim() : undefined,
           target_url: targetUrl.trim(),
           description: description.trim(),
-          proof_instructions: proofInstructions.trim(),
+          proof_instructions:
+            proofInstructions.trim() ||
+            (taskType === 'auto_join'
+              ? 'Join the Telegram channel/group and tap Verify.'
+              : taskType === 'view_redirect'
+              ? 'Tap Open Post to view and earn instantly.'
+              : 'Upload a screenshot showing completion.'),
           reward_usdt: parsedReward,
           total_slots: parsedSlots,
-          auto_approve: autoApprove,
+          auto_approve: taskType !== 'manual_ss' ? true : autoApprove,
         }),
       });
       if (res.user) updateUser(res.user);
       notify(`Task published. ${formatUsdt(totalCost)} USDT allocated.`, 'success');
       setTitle('');
+      setChatId('');
       setTargetUrl('');
       setDescription('');
       setProofInstructions('');
@@ -220,7 +356,9 @@ export function TasksView() {
         body: JSON.stringify({ decision }),
       });
       notify(
-        decision === 'approved' ? 'Payout released to member.' : 'Submission rejected and slot reopened.',
+        decision === 'approved'
+          ? 'Payout released to member.'
+          : 'Submission rejected and slot reopened.',
         'success'
       );
       await loadMyTasks();
@@ -245,6 +383,31 @@ export function TasksView() {
     }
   }
 
+  function renderVerificationTag(type: TaskVerificationType) {
+    if (type === 'auto_join') {
+      return (
+        <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
+          <ShieldCheck className="w-3.5 h-3.5" />
+          Auto Verify
+        </span>
+      );
+    }
+    if (type === 'view_redirect') {
+      return (
+        <span className="inline-flex items-center gap-1 text-cyan-400 font-medium">
+          <Eye className="w-3.5 h-3.5" />
+          Instant View
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1 text-indigo-300 font-medium">
+        <Camera className="w-3.5 h-3.5" />
+        Screenshot Proof
+      </span>
+    );
+  }
+
   return (
     <div className="space-y-6">
       {/* Page Heading + Segmented Tab Bar */}
@@ -252,7 +415,7 @@ export function TasksView() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-50">Tasks</h1>
           <p className="text-sm text-slate-400 mt-0.5">
-            Complete quick tasks for USDT or fund your own campaign.
+            Complete verified tasks for instant USDT rewards or launch your own campaign.
           </p>
         </div>
 
@@ -311,20 +474,33 @@ export function TasksView() {
             </div>
           ) : tasks.length === 0 ? (
             <div className="rounded-2xl border border-[#1d273b] bg-[#0e131f] p-10 text-center space-y-2">
-              <p className="text-sm font-medium text-slate-200">No tasks in this category</p>
-              <p className="text-xs text-slate-400">Try another filter or publish your own task.</p>
+              <p className="text-sm font-medium text-slate-200">No active tasks available yet</p>
+              <p className="text-xs text-slate-400">
+                Check back shortly for new tasks or publish a campaign of your own.
+              </p>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {tasks.map((task) => {
+              {tasks.map((task, idx) => {
                 const isOwn = task.creator_tg_id === user?.tg_user_id;
+                const type: TaskVerificationType = task.task_type || 'manual_ss';
                 const progressRatio =
                   task.total_slots > 0
                     ? Math.min(1, Math.max(0, (task.total_slots - task.remaining_slots) / task.total_slots))
                     : 0;
+                const isVerifying = verifyingTaskId === task.id;
+                const isOpening = openingPostId === task.id;
+
                 return (
-                  <article
+                  <motion.article
                     key={task.id}
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{
+                      duration: 0.22,
+                      delay: Math.min(idx * 0.035, 0.25),
+                      ease: [0.16, 1, 0.3, 1],
+                    }}
                     className="rounded-2xl border border-[#1d273b] bg-[#0e131f] p-5 flex flex-col justify-between gap-4 hover:border-[#2c3b59] transition-colors"
                   >
                     <div className="space-y-3">
@@ -337,12 +513,12 @@ export function TasksView() {
                             <h2 className="text-sm font-semibold text-slate-50 leading-snug">
                               {task.title}
                             </h2>
-                            <p className="text-xs text-slate-400 mt-1">
-                              {CATEGORY_LABELS[task.category]}
-                              <span aria-hidden="true" className="mx-1.5 text-slate-600">
+                            <p className="text-xs text-slate-400 mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                              <span>{CATEGORY_LABELS[task.category]}</span>
+                              <span aria-hidden="true" className="text-slate-600">
                                 ·
                               </span>
-                              <span>{task.auto_approve === 1 ? 'Auto payout' : 'Review required'}</span>
+                              {renderVerificationTag(type)}
                             </p>
                           </div>
                         </div>
@@ -369,43 +545,117 @@ export function TasksView() {
                           />
                         </div>
                         <div className="flex items-center justify-between text-[11px] text-slate-400 tabular-nums">
-                          <span>{task.remaining_slots} of {task.total_slots} slots open</span>
-                          <span>by {task.creator_name || 'Member'}</span>
+                          <span>
+                            {task.remaining_slots} of {task.total_slots} slots open
+                          </span>
+                          <span>by {task.creator_name || 'Official'}</span>
                         </div>
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between gap-3 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => openExternalUrl(task.target_url)}
-                        className="min-h-[42px] px-3 rounded-xl text-xs font-medium text-slate-300 hover:text-white hover:bg-[#161f33] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        Open Link
-                      </button>
-
+                    {/* Action Bar customized per Task Verification Type */}
+                    <div className="flex items-center justify-between gap-2.5 pt-1">
                       {task.my_submission_status ? (
-                        <div className="min-h-[42px] px-3 flex items-center">
-                          <StatusText status={task.my_submission_status} />
-                        </div>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openExternalUrl(task.target_url)}
+                            className="min-h-[42px] px-3 rounded-xl text-xs font-medium text-slate-400 hover:text-white hover:bg-[#161f33] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            Open Link
+                          </button>
+                          <div className="min-h-[42px] px-3 flex items-center">
+                            <StatusText status={task.my_submission_status} />
+                          </div>
+                        </>
                       ) : isOwn ? (
-                        <span className="text-xs text-slate-500 pr-2">Your campaign</span>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openExternalUrl(task.target_url)}
+                            className="min-h-[42px] px-3 rounded-xl text-xs font-medium text-slate-400 hover:text-white hover:bg-[#161f33] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            Open Link
+                          </button>
+                          <span className="text-xs text-slate-500 pr-2">Your campaign</span>
+                        </>
+                      ) : type === 'auto_join' ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openExternalUrl(task.target_url)}
+                            className="min-h-[42px] px-3.5 rounded-xl bg-[#151f33] hover:bg-[#1c2944] border border-[#263552] text-xs font-medium text-slate-100 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5 text-cyan-400" />
+                            Join Channel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isVerifying}
+                            onClick={() => void handleAutoJoinVerify(task)}
+                            className="min-h-[42px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-[#052016] text-xs font-semibold inline-flex items-center gap-1.5 active:scale-[0.98] transition-all whitespace-nowrap"
+                          >
+                            {isVerifying ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                Checking…
+                              </>
+                            ) : (
+                              <>
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                Verify
+                              </>
+                            )}
+                          </button>
+                        </>
+                      ) : type === 'view_redirect' ? (
+                        <>
+                          <span className="text-xs text-slate-400">
+                            Credits once on post open
+                          </span>
+                          <button
+                            type="button"
+                            disabled={isOpening}
+                            onClick={() => handleOpenRedirectPost(task)}
+                            className="min-h-[42px] px-4 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 text-[#051b24] text-xs font-semibold inline-flex items-center gap-1.5 active:scale-[0.98] transition-all whitespace-nowrap"
+                          >
+                            {isOpening ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                Opening…
+                              </>
+                            ) : (
+                              <>
+                                <Eye className="w-3.5 h-3.5" />
+                                Open Post
+                              </>
+                            )}
+                          </button>
+                        </>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedTask(task);
-                            setProofText('');
-                            setProofUrl('');
-                          }}
-                          className="min-h-[42px] px-4 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-medium active:scale-[0.98] transition-all whitespace-nowrap"
-                        >
-                          Complete Task
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openExternalUrl(task.target_url)}
+                            className="min-h-[42px] px-3 rounded-xl text-xs font-medium text-slate-300 hover:text-white hover:bg-[#161f33] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            Open Link
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openProofModal(task)}
+                            className="min-h-[42px] px-4 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-medium inline-flex items-center gap-1.5 active:scale-[0.98] transition-all whitespace-nowrap"
+                          >
+                            <Camera className="w-3.5 h-3.5" />
+                            Submit Proof
+                          </button>
+                        </>
                       )}
                     </div>
-                  </article>
+                  </motion.article>
                 );
               })}
             </div>
@@ -423,7 +673,7 @@ export function TasksView() {
             <div>
               <h2 className="text-base font-semibold text-slate-50">Campaign details</h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Funds are reserved from your USDT balance and released only when work is approved.
+                Funds are reserved from your USDT balance and released only when completions verify.
               </p>
             </div>
 
@@ -442,6 +692,28 @@ export function TasksView() {
               </label>
 
               <label className="block space-y-1.5">
+                <span className="text-xs font-medium text-slate-300">Verification type</span>
+                <select
+                  value={taskType}
+                  onChange={(e) => {
+                    const nextType = e.target.value as TaskVerificationType;
+                    setTaskType(nextType);
+                    if (nextType === 'auto_join') setTaskCategory('telegram_join');
+                    if (nextType === 'view_redirect') setTaskCategory('visit_link');
+                  }}
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#090d16] border border-[#233049] text-sm text-slate-100 focus:outline-none focus:border-indigo-400"
+                >
+                  {(Object.entries(TASK_TYPE_LABELS) as Array<[TaskVerificationType, string]>).map(
+                    ([key, label]) => (
+                      <option key={key} value={key}>
+                        {label}
+                      </option>
+                    )
+                  )}
+                </select>
+              </label>
+
+              <label className="block space-y-1.5">
                 <span className="text-xs font-medium text-slate-300">Category</span>
                 <select
                   value={taskCategory}
@@ -456,14 +728,39 @@ export function TasksView() {
                 </select>
               </label>
 
-              <label className="block space-y-1.5">
-                <span className="text-xs font-medium text-slate-300">Target URL</span>
+              {taskType === 'auto_join' && (
+                <label className="sm:col-span-2 block space-y-1.5">
+                  <span className="text-xs font-medium text-slate-300">
+                    Channel / Group ID or @username
+                  </span>
+                  <input
+                    required
+                    value={chatId}
+                    onChange={(e) => setChatId(e.target.value)}
+                    placeholder="@YourChannel or -1001234567890"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#090d16] border border-[#233049] font-mono text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-400"
+                  />
+                </label>
+              )}
+
+              <label className="sm:col-span-2 block space-y-1.5">
+                <span className="text-xs font-medium text-slate-300">
+                  {taskType === 'auto_join'
+                    ? 'Invite URL'
+                    : taskType === 'view_redirect'
+                    ? 'Telegram Post URL'
+                    : 'Target URL'}
+                </span>
                 <input
                   required
                   type="url"
                   value={targetUrl}
                   onChange={(e) => setTargetUrl(e.target.value)}
-                  placeholder="https://t.me/YourChannel"
+                  placeholder={
+                    taskType === 'view_redirect'
+                      ? 'https://t.me/YourChannel/123'
+                      : 'https://t.me/YourChannel'
+                  }
                   className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#090d16] border border-[#233049] text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-400"
                 />
               </label>
@@ -473,7 +770,7 @@ export function TasksView() {
                 <input
                   required
                   type="number"
-                  min="0.05"
+                  min="0.01"
                   step="0.01"
                   value={rewardUsdt}
                   onChange={(e) => setRewardUsdt(e.target.value)}
@@ -495,21 +792,25 @@ export function TasksView() {
                 />
               </label>
 
-              <label className="sm:col-span-2 block space-y-1.5">
-                <span className="text-xs font-medium text-slate-300">Proof instructions</span>
-                <input
-                  required
-                  minLength={4}
-                  maxLength={240}
-                  value={proofInstructions}
-                  onChange={(e) => setProofInstructions(e.target.value)}
-                  placeholder="e.g. Submit your Telegram @username or screenshot link"
-                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#090d16] border border-[#233049] text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-400"
-                />
-              </label>
+              {taskType === 'manual_ss' && (
+                <label className="sm:col-span-2 block space-y-1.5">
+                  <span className="text-xs font-medium text-slate-300">Proof instructions</span>
+                  <input
+                    required
+                    minLength={4}
+                    maxLength={240}
+                    value={proofInstructions}
+                    onChange={(e) => setProofInstructions(e.target.value)}
+                    placeholder="e.g. Upload a screenshot showing your follow or completed action"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#090d16] border border-[#233049] text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-400"
+                  />
+                </label>
+              )}
 
               <label className="sm:col-span-2 block space-y-1.5">
-                <span className="text-xs font-medium text-slate-300">Short description (optional)</span>
+                <span className="text-xs font-medium text-slate-300">
+                  Short description (optional)
+                </span>
                 <textarea
                   rows={2}
                   maxLength={400}
@@ -521,20 +822,22 @@ export function TasksView() {
               </label>
             </div>
 
-            <label className="flex items-start gap-3 pt-1 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={autoApprove}
-                onChange={(e) => setAutoApprove(e.target.checked)}
-                className="mt-1 w-4 h-4 accent-indigo-500 rounded"
-              />
-              <div>
-                <p className="text-sm font-medium text-slate-100">Auto-approve submissions</p>
-                <p className="text-xs text-slate-400">
-                  Release USDT immediately when proof is submitted instead of reviewing manually.
-                </p>
-              </div>
-            </label>
+            {taskType === 'manual_ss' && (
+              <label className="flex items-start gap-3 pt-1 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={autoApprove}
+                  onChange={(e) => setAutoApprove(e.target.checked)}
+                  className="mt-1 w-4 h-4 accent-indigo-500 rounded"
+                />
+                <div>
+                  <p className="text-sm font-medium text-slate-100">Auto-approve submissions</p>
+                  <p className="text-xs text-slate-400">
+                    Release USDT immediately when proof is submitted instead of reviewing manually.
+                  </p>
+                </div>
+              </label>
+            )}
           </div>
 
           {/* Live Total Cost Summary */}
@@ -633,37 +936,57 @@ export function TasksView() {
                     key={sub.id}
                     className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
                   >
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <p className="text-sm font-medium text-slate-100 truncate">
-                        {sub.task_title}
-                      </p>
-                      <p className="text-xs text-slate-400">
-                        {sub.worker_name}
-                        {sub.worker_username ? ` (@${sub.worker_username})` : ''}
-                        <span aria-hidden="true" className="mx-1.5 text-slate-600">
-                          ·
-                        </span>
-                        <span className="font-mono tabular-nums text-emerald-400">
-                          {formatUsdt(sub.reward_usdt)} USDT
-                        </span>
-                        <span aria-hidden="true" className="mx-1.5 text-slate-600">
-                          ·
-                        </span>
-                        <span>{formatRelativeDate(sub.created_at)}</span>
-                      </p>
-                      <p className="text-xs text-slate-200 bg-[#090d16] rounded-lg px-3 py-2 mt-2 border border-[#1c263a]">
-                        {sub.proof_text}
-                        {sub.proof_url && (
-                          <button
-                            type="button"
-                            onClick={() => openExternalUrl(sub.proof_url!)}
-                            className="inline-flex items-center gap-1 text-cyan-400 hover:underline ml-2"
-                          >
-                            Proof link
-                            <ExternalLink className="w-3 h-3" />
-                          </button>
-                        )}
-                      </p>
+                    <div className="min-w-0 flex-1 flex items-start gap-3.5">
+                      {sub.proof_image_base64 && (
+                        <button
+                          type="button"
+                          onClick={() => setLightboxImage(sub.proof_image_base64!)}
+                          aria-label="Enlarge proof screenshot"
+                          className="relative w-16 h-16 rounded-xl overflow-hidden border border-[#263552] bg-[#090d16] shrink-0 group"
+                        >
+                          <img
+                            src={sub.proof_image_base64}
+                            alt="Submitted proof screenshot"
+                            className="w-full h-full object-cover"
+                          />
+                          <span className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                            <ZoomIn className="w-4 h-4 text-white" />
+                          </span>
+                        </button>
+                      )}
+
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <p className="text-sm font-medium text-slate-100 truncate">
+                          {sub.task_title}
+                        </p>
+                        <p className="text-xs text-slate-400">
+                          {sub.worker_name}
+                          {sub.worker_username ? ` (@${sub.worker_username})` : ''}
+                          <span aria-hidden="true" className="mx-1.5 text-slate-600">
+                            ·
+                          </span>
+                          <span className="font-mono tabular-nums text-emerald-400">
+                            {formatUsdt(sub.reward_usdt)} USDT
+                          </span>
+                          <span aria-hidden="true" className="mx-1.5 text-slate-600">
+                            ·
+                          </span>
+                          <span>{formatRelativeDate(sub.created_at)}</span>
+                        </p>
+                        <p className="text-xs text-slate-200 bg-[#090d16] rounded-lg px-3 py-2 mt-2 border border-[#1c263a]">
+                          {sub.proof_text}
+                          {sub.proof_url && (
+                            <button
+                              type="button"
+                              onClick={() => openExternalUrl(sub.proof_url!)}
+                              className="inline-flex items-center gap-1 text-cyan-400 hover:underline ml-2"
+                            >
+                              Proof link
+                              <ExternalLink className="w-3 h-3" />
+                            </button>
+                          )}
+                        </p>
+                      </div>
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
@@ -727,7 +1050,7 @@ export function TasksView() {
                             {t.title}
                           </h3>
                           <p className="text-xs text-slate-400 mt-1">
-                            {CATEGORY_LABELS[t.category]}
+                            {TASK_TYPE_LABELS[t.task_type || 'manual_ss']}
                             <span aria-hidden="true" className="mx-1.5 text-slate-600">
                               ·
                             </span>
@@ -781,7 +1104,7 @@ export function TasksView() {
         </div>
       )}
 
-      {/* Proof Submission Sheet / Modal */}
+      {/* Manual Screenshot Proof Submission Sheet / Modal */}
       <AnimatePresence>
         {selectedTask && (
           <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
@@ -797,7 +1120,7 @@ export function TasksView() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 28 }}
               transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-              className="relative w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl bg-[#0e131f] border border-[#24314a] p-6 space-y-5 shadow-2xl pb-safe"
+              className="relative w-full sm:max-w-lg max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-[#0e131f] border border-[#24314a] p-6 space-y-5 shadow-2xl pb-safe"
             >
               <div className="w-10 h-1 rounded-full bg-[#2b3854] mx-auto sm:hidden -mt-2 mb-1" />
 
@@ -823,7 +1146,9 @@ export function TasksView() {
               <div className="p-4 rounded-xl bg-[#090d16] border border-[#1d273b] space-y-2">
                 <p className="text-xs font-medium text-slate-300">Step 1 · Complete the action</p>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  {selectedTask.description || 'Open the link below and complete the requested step.'}
+                  {selectedTask.description ||
+                    selectedTask.proof_instructions ||
+                    'Open the link below and complete the requested step.'}
                 </p>
                 <button
                   type="button"
@@ -836,25 +1161,110 @@ export function TasksView() {
               </div>
 
               <form onSubmit={handleSubmitProof} className="space-y-4">
+                {/* Client-side HTML5 Canvas Screenshot Upload & Compression */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-slate-300">
+                      Step 2 · Upload screenshot proof
+                    </span>
+                    {proofImageSizeKb !== null && (
+                      <span className="text-[11px] font-mono text-emerald-400">
+                        Optimized · {proofImageSizeKb} KB
+                      </span>
+                    )}
+                  </div>
+
+                  <input
+                    ref={screenshotInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) =>
+                      void handleScreenshotSelected(e.target.files?.[0] ?? null)
+                    }
+                  />
+
+                  {proofImageBase64 ? (
+                    <div className="relative rounded-xl border border-[#263552] bg-[#090d16] p-3 flex items-center gap-3.5">
+                      <img
+                        src={proofImageBase64}
+                        alt="Compressed screenshot preview"
+                        className="w-20 h-20 rounded-lg object-cover border border-[#1d273b] shrink-0"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <p className="text-xs font-medium text-slate-100">
+                          Screenshot attached
+                        </p>
+                        <p className="text-[11px] text-slate-400">
+                          Auto-resized for fast upload ({proofImageSizeKb} KB JPEG)
+                        </p>
+                        <div className="flex items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => screenshotInputRef.current?.click()}
+                            className="text-xs font-medium text-cyan-400 hover:text-cyan-300"
+                          >
+                            Replace
+                          </button>
+                          <span className="text-slate-600">·</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setProofImageBase64(null);
+                              setProofImageSizeKb(null);
+                            }}
+                            className="text-xs font-medium text-rose-400 hover:text-rose-300"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={compressingImage}
+                      onClick={() => screenshotInputRef.current?.click()}
+                      className="w-full min-h-[92px] rounded-xl border border-dashed border-[#2b3b5c] hover:border-indigo-400 bg-[#090d16] px-4 py-4 flex flex-col items-center justify-center gap-1.5 text-center transition-colors"
+                    >
+                      {compressingImage ? (
+                        <>
+                          <Loader2 className="w-5 h-5 text-indigo-400 animate-spin" />
+                          <span className="text-xs text-slate-300">Optimizing screenshot…</span>
+                        </>
+                      ) : (
+                        <>
+                          <Upload className="w-5 h-5 text-indigo-400" />
+                          <span className="text-xs font-medium text-slate-200">
+                            Tap to choose screenshot
+                          </span>
+                          <span className="text-[11px] text-slate-500">
+                            Automatically optimized for quick approval
+                          </span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+
                 <label className="block space-y-1.5">
                   <span className="text-xs font-medium text-slate-300">
-                    Step 2 · Submit proof ({selectedTask.proof_instructions})
+                    Proof note ({selectedTask.proof_instructions || 'username or note'})
                   </span>
                   <textarea
-                    required
-                    minLength={2}
+                    required={!proofImageBase64}
                     maxLength={500}
-                    rows={3}
+                    rows={2}
                     value={proofText}
                     onChange={(e) => setProofText(e.target.value)}
-                    placeholder="Enter your @username, completion note, or confirmation text"
+                    placeholder="Add your @username or a short note (optional if screenshot uploaded)"
                     className="w-full px-3.5 py-2.5 rounded-xl bg-[#090d16] border border-[#233049] text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-400 resize-none"
                   />
                 </label>
 
                 <label className="block space-y-1.5">
                   <span className="text-xs font-medium text-slate-400">
-                    Screenshot / link (optional)
+                    Reference link (optional)
                   </span>
                   <input
                     type="url"
@@ -867,12 +1277,48 @@ export function TasksView() {
 
                 <button
                   type="submit"
-                  disabled={submittingProof}
+                  disabled={submittingProof || compressingImage}
                   className="w-full min-h-[48px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#052016] text-sm font-semibold active:scale-[0.98] transition-all disabled:opacity-50"
                 >
                   {submittingProof ? 'Submitting…' : 'Submit Proof'}
                 </button>
               </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Lightbox Modal for Screenshot Preview */}
+      <AnimatePresence>
+        {lightboxImage && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setLightboxImage(null)}
+              className="absolute inset-0 bg-black/85 backdrop-blur-sm"
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              transition={{ duration: 0.18 }}
+              className="relative max-w-2xl w-full rounded-2xl bg-[#0e131f] border border-[#263552] p-3 shadow-2xl"
+            >
+              <button
+                type="button"
+                onClick={() => setLightboxImage(null)}
+                aria-label="Close screenshot preview"
+                className="absolute top-3 right-3 z-10 min-h-[38px] min-w-[38px] rounded-full bg-black/70 text-white hover:bg-black flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              <img
+                src={lightboxImage}
+                alt="Full proof screenshot"
+                className="w-full max-h-[80vh] object-contain rounded-xl"
+              />
             </motion.div>
           </div>
         )}

@@ -6,6 +6,9 @@ export function getRepository(env: TaskBotEnv): TaskBotRepository {
   if (env.DB) {
     return new D1TaskBotRepository(env.DB);
   }
+  if (env.NODE_ENV === 'production' && env.DEV_PREVIEW_AUTH !== 'true') {
+    throw new Error('D1 database binding (DB) is required in production.');
+  }
   return new MemoryTaskBotRepository();
 }
 
@@ -19,6 +22,7 @@ export function getRuntimeEnv(workerEnv?: Partial<TaskBotEnv>): TaskBotEnv {
     APP_URL: workerEnv?.APP_URL ?? proc.APP_URL,
     BOT_TOKEN: workerEnv?.BOT_TOKEN ?? proc.BOT_TOKEN,
     ADMIN_TG_IDS: workerEnv?.ADMIN_TG_IDS ?? proc.ADMIN_TG_IDS,
+    ADMIN_PASSWORD: workerEnv?.ADMIN_PASSWORD ?? proc.ADMIN_PASSWORD,
     PAYMENT_GATEWAY_URL: workerEnv?.PAYMENT_GATEWAY_URL ?? proc.PAYMENT_GATEWAY_URL,
     PAYMENT_GATEWAY_API_KEY: workerEnv?.PAYMENT_GATEWAY_API_KEY ?? proc.PAYMENT_GATEWAY_API_KEY,
     BEP20_DEPOSIT_ADDRESS: workerEnv?.BEP20_DEPOSIT_ADDRESS ?? proc.BEP20_DEPOSIT_ADDRESS,

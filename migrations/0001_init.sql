@@ -1,10 +1,9 @@
 -- Task Bot — Cloudflare D1 Initial Schema (0001_init.sql)
 -- Apply via: wrangler d1 migrations apply task-bot-db --remote
--- ZERO runtime DDL is executed inside application handlers.
 
 PRAGMA foreign_keys = ON;
 
--- 1. Users (authenticated via Telegram WebApp initData HMAC-SHA256)
+-- 1. Users (registered via Telegram Bot /start webhook, Mini App initData, or Google OAuth)
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tg_user_id TEXT NOT NULL UNIQUE,
@@ -35,13 +34,15 @@ CREATE INDEX IF NOT EXISTS idx_users_google_id ON users(google_id);
 CREATE INDEX IF NOT EXISTS idx_users_referred_by ON users(referred_by);
 CREATE INDEX IF NOT EXISTS idx_users_created_at ON users(created_at DESC);
 
--- 2. Tasks (posted by users spending their wallet balance)
+-- 2. Tasks (supports auto_join, view_redirect, and manual_ss verification modes)
 CREATE TABLE IF NOT EXISTS tasks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   creator_tg_id TEXT NOT NULL,
   title TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
   category TEXT NOT NULL CHECK (category IN ('telegram_join', 'visit_link', 'follow_social', 'app_action', 'other')),
+  task_type TEXT NOT NULL DEFAULT 'manual_ss' CHECK (task_type IN ('auto_join', 'view_redirect', 'manual_ss')),
+  chat_id TEXT,
   target_url TEXT NOT NULL,
   proof_instructions TEXT NOT NULL,
   reward_usdt REAL NOT NULL CHECK (reward_usdt > 0),
@@ -60,8 +61,9 @@ CREATE TABLE IF NOT EXISTS tasks (
 CREATE INDEX IF NOT EXISTS idx_tasks_status_created ON tasks(status, featured DESC, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_tasks_creator ON tasks(creator_tg_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_tasks_category_status ON tasks(category, status);
+CREATE INDEX IF NOT EXISTS idx_tasks_type_status ON tasks(task_type, status);
 
--- 3. Task Submissions (proof submitted by earners, reviewed by creator or admin)
+-- 3. Task Submissions (stores auto-verified completions & client-compressed Base64 screenshots)
 CREATE TABLE IF NOT EXISTS task_submissions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id INTEGER NOT NULL,
@@ -69,6 +71,7 @@ CREATE TABLE IF NOT EXISTS task_submissions (
   creator_tg_id TEXT NOT NULL,
   proof_text TEXT NOT NULL,
   proof_url TEXT,
+  proof_image_base64 TEXT,
   reward_usdt REAL NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
   review_note TEXT,
@@ -83,8 +86,22 @@ CREATE TABLE IF NOT EXISTS task_submissions (
 CREATE INDEX IF NOT EXISTS idx_submissions_task_status ON task_submissions(task_id, status);
 CREATE INDEX IF NOT EXISTS idx_submissions_creator_status ON task_submissions(creator_tg_id, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_submissions_worker ON task_submissions(worker_tg_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_submissions_status_created ON task_submissions(status, created_at DESC);
 
--- 4. Deposits (TakaPay / TakaPulse BEP20 & direct tx_hash verification)
+-- 4. View Redirect Clicks (tracks GET /go/:taskId?uid=<telegram_id> visits)
+CREATE TABLE IF NOT EXISTS task_clicks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER NOT NULL,
+  tg_user_id TEXT NOT NULL,
+  clicked_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(task_id, tg_user_id),
+  FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+  FOREIGN KEY (tg_user_id) REFERENCES users(tg_user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_task_clicks_task ON task_clicks(task_id, clicked_at DESC);
+
+-- 5. Deposits (TakaPay / TakaPulse BEP20 & direct tx_hash verification)
 CREATE TABLE IF NOT EXISTS deposits (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tg_user_id TEXT NOT NULL,
@@ -107,7 +124,7 @@ CREATE INDEX IF NOT EXISTS idx_deposits_user ON deposits(tg_user_id, created_at 
 CREATE INDEX IF NOT EXISTS idx_deposits_status ON deposits(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_deposits_tx_hash ON deposits(tx_hash);
 
--- 5. Withdrawals (BEP20 payout requests reviewed by Admin)
+-- 6. Withdrawals (BEP20 payout requests reviewed by Admin)
 CREATE TABLE IF NOT EXISTS withdrawals (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tg_user_id TEXT NOT NULL,
@@ -127,7 +144,7 @@ CREATE TABLE IF NOT EXISTS withdrawals (
 CREATE INDEX IF NOT EXISTS idx_withdrawals_user ON withdrawals(tg_user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_withdrawals_status ON withdrawals(status, created_at DESC);
 
--- 6. Immutable Wallet Ledger (every balance change writes a transaction row)
+-- 7. Immutable Wallet Ledger (every balance change writes a transaction row)
 CREATE TABLE IF NOT EXISTS transactions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tg_user_id TEXT NOT NULL,
@@ -154,7 +171,7 @@ CREATE TABLE IF NOT EXISTS transactions (
 CREATE INDEX IF NOT EXISTS idx_transactions_user_created ON transactions(tg_user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_transactions_type ON transactions(type, created_at DESC);
 
--- 7. Replay protection registry for verified BEP20 transaction hashes
+-- 8. Replay protection registry for verified BEP20 transaction hashes
 CREATE TABLE IF NOT EXISTS used_bep20_txs (
   tx_hash TEXT PRIMARY KEY,
   tg_user_id TEXT NOT NULL,
@@ -167,7 +184,7 @@ CREATE TABLE IF NOT EXISTS used_bep20_txs (
 
 CREATE INDEX IF NOT EXISTS idx_used_bep20_user ON used_bep20_txs(tg_user_id);
 
--- 8. Runtime settings (managed from Admin panel; secrets remain encrypted/masked in API responses)
+-- 9. Runtime settings (managed from Admin panel; secrets encrypted at rest with AES-GCM)
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL,
@@ -189,6 +206,9 @@ INSERT OR IGNORE INTO settings (key, value, is_secret) VALUES
   ('payment_gateway_url', '', 0),
   ('payment_gateway_api_key', '', 1),
   ('bot_token', '', 1),
+  ('bot_webhook_connected', 'false', 0),
+  ('bot_webhook_url', '', 0),
+  ('bot_webhook_secret', '', 1),
   ('site_url', '', 0),
   ('site_name', 'Task Bot', 0),
   ('site_tagline', 'Instant micro-tasks and USDT rewards', 0),

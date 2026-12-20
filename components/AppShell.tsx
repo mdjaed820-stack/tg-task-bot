@@ -35,6 +35,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     useTelegramSession();
 
   const isAuthPage = pathname === '/login' || pathname === '/signup';
+  const isAdminPage = pathname.startsWith('/admin');
   const isRouteActive = (href: string) =>
     href === '/' ? pathname === '/' : pathname.startsWith(href);
 
@@ -200,7 +201,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <div className="flex-1 min-w-0 flex flex-col">
           {/* Main Content */}
           <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 pt-5 pb-24 lg:pb-12">
-            {isAuthPage ? (
+            {isAuthPage || isAdminPage ? (
               <motion.div
                 key={pathname}
                 initial={{ opacity: 0, y: 8 }}

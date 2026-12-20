@@ -108,7 +108,7 @@ export async function decryptSecret(stored: string | null | undefined, env: Task
 
 export interface SignedSessionPayload {
   uid: string;
-  provider: 'google' | 'telegram';
+  provider: 'google' | 'telegram' | 'admin';
   email?: string | null;
   exp: number;
 }

@@ -10,6 +10,7 @@ import type {
   TaskRecord,
   TaskStatus,
   TaskSubmissionRecord,
+  TaskVerificationType,
   TransactionRecord,
   TransactionType,
   UserRecord,
@@ -29,6 +30,7 @@ export interface D1PreparedStatementLike {
 export interface D1DatabaseLike {
   prepare(query: string): D1PreparedStatementLike;
   batch<T = unknown>(statements: D1PreparedStatementLike[]): Promise<T[]>;
+  exec?(query: string): Promise<unknown>;
 }
 
 export interface R2ObjectBodyLike {
@@ -54,6 +56,7 @@ export interface TaskBotEnv {
   APP_URL?: string;
   BOT_TOKEN?: string;
   ADMIN_TG_IDS?: string;
+  ADMIN_PASSWORD?: string;
   PAYMENT_GATEWAY_URL?: string;
   PAYMENT_GATEWAY_API_KEY?: string;
   BEP20_DEPOSIT_ADDRESS?: string;
@@ -84,11 +87,30 @@ export interface CreateTaskInput {
   title: string;
   description: string;
   category: TaskCategory;
+  task_type: TaskVerificationType;
+  chat_id?: string | null;
   target_url: string;
   proof_instructions: string;
   reward_usdt: number;
   total_slots: number;
   auto_approve: boolean;
+  skip_balance_debit?: boolean;
+  featured?: boolean;
+}
+
+export interface UpdateTaskPatch {
+  status?: TaskStatus;
+  featured?: number;
+  title?: string;
+  description?: string;
+  category?: TaskCategory;
+  task_type?: TaskVerificationType;
+  chat_id?: string | null;
+  target_url?: string;
+  proof_instructions?: string;
+  reward_usdt?: number;
+  total_slots?: number;
+  remaining_slots?: number;
 }
 
 export interface CreateDepositInput {
@@ -134,21 +156,27 @@ export interface TaskBotRepository {
   listAllTasks(): Promise<TaskRecord[]>;
   getTaskById(id: number): Promise<TaskRecord | null>;
   createTask(input: CreateTaskInput, feePercent: number): Promise<TaskRecord>;
-  updateTask(
-    id: number,
-    patch: Partial<Pick<TaskRecord, 'status' | 'featured' | 'title' | 'reward_usdt'>>
-  ): Promise<TaskRecord | null>;
+  updateTask(id: number, patch: UpdateTaskPatch): Promise<TaskRecord | null>;
   deleteTaskAndRefund(id: number, actorTgId: string, isAdmin: boolean): Promise<{ refunded: number }>;
 
-  // Submissions
+  // Submissions & Verification
   submitTaskProof(
     taskId: number,
     workerTgId: string,
     proofText: string,
     proofUrl: string | null,
-    referralBonusPercent: number
+    referralBonusPercent: number,
+    proofImageBase64?: string | null
   ): Promise<TaskSubmissionRecord>;
+  completeVerifiedTask(
+    taskId: number,
+    workerTgId: string,
+    proofText: string,
+    referralBonusPercent: number
+  ): Promise<{ submission: TaskSubmissionRecord; already_completed: boolean }>;
+  recordTaskClick(taskId: number, tgUserId: string): Promise<void>;
   listSubmissionsForCreator(creatorTgId: string, status?: SubmissionStatus): Promise<TaskSubmissionRecord[]>;
+  listAllSubmissions(status?: SubmissionStatus): Promise<TaskSubmissionRecord[]>;
   listSubmissionsForWorker(workerTgId: string): Promise<TaskSubmissionRecord[]>;
   reviewSubmission(
     submissionId: number,
