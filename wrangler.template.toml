@@ -13,4 +13,4 @@ migrations_dir = "migrations"
 [vars]
 DEPLOYMENT_ID = "__DEPLOYMENT_ID__"
 R2_MEDIA_PREFIX = "__R2_PREFIX__"
-MASTER_R2_BUCKET = "zxstudio-assets"
+MASTER_R2_BUCKET = "__MASTER_R2_BUCKET__"

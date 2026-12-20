@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { motion } from 'motion/react';
 import {
   ArrowRight,
   PlusCircle,
@@ -58,11 +59,11 @@ export function HomeView() {
       {/* Greeting header */}
       <div className="flex items-end justify-between gap-4">
         <div className="min-w-0">
-          <p className="text-xs font-medium text-slate-400">
+          <p className="text-xs font-medium text-zinc-400">
             {getGreeting()}
             {user?.username ? ` · @${user.username}` : ''}
           </p>
-          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-50 truncate">
+          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-zinc-50 truncate">
             {user?.first_name ?? 'Member'}
           </h1>
         </div>
@@ -77,27 +78,36 @@ export function HomeView() {
 
       {/* Hero Split: Live Wallet Balance Card + Earnings Summary */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        <section className="lg:col-span-7 relative overflow-hidden rounded-2xl border border-[#24314a] bg-[#0e131f] min-h-[208px] flex flex-col justify-between p-6">
+        <motion.section
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+          className="lg:col-span-7 relative overflow-hidden rounded-2xl border border-white/10 bg-[#0f111a] min-h-[214px] flex flex-col justify-between p-6 shadow-xl shadow-black/25"
+        >
           <img
             src="/images/wallet-hero.jpg"
             alt="Obsidian geometric backdrop"
             referrerPolicy="no-referrer"
-            className="absolute inset-0 w-full h-full object-cover opacity-75 pointer-events-none"
+            className="absolute inset-0 w-full h-full object-cover opacity-55 pointer-events-none"
           />
           <div
             aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-r from-[#07090f]/95 via-[#07090f]/82 to-[#07090f]/35 pointer-events-none"
+            className="absolute inset-0 bg-gradient-to-br from-[#09090b]/95 via-indigo-950/55 to-violet-950/35 pointer-events-none"
+          />
+          <div
+            aria-hidden="true"
+            className="absolute -top-20 -right-16 w-64 h-64 rounded-full bg-indigo-500/20 blur-3xl pointer-events-none"
           />
 
           <div className="relative z-10 space-y-1.5">
-            <p className="text-xs font-medium text-slate-300">Available balance</p>
+            <p className="text-xs font-medium text-zinc-300">Available balance</p>
             <div className="flex items-baseline gap-2.5 flex-wrap">
               <span className="font-mono tabular-nums text-4xl sm:text-5xl font-semibold tracking-tight text-white">
                 {formatUsdt(balance)}
               </span>
-              <span className="text-sm font-medium text-cyan-300">USDT</span>
+              <span className="text-sm font-medium text-indigo-300">USDT</span>
             </div>
-            <p className="text-xs text-slate-400 pt-1">
+            <p className="text-xs text-zinc-400 pt-1">
               BEP20 network · Instant task settlement
             </p>
           </div>
@@ -106,64 +116,69 @@ export function HomeView() {
           <div className="relative z-10 flex flex-wrap items-center gap-2.5 pt-6">
             <Link
               href="/tasks"
-              className="min-h-[44px] px-4 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-sm font-medium inline-flex items-center gap-2 active:scale-[0.98] transition-all whitespace-nowrap shrink-0"
+              className="min-h-[42px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium inline-flex items-center gap-2 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 shadow-sm shadow-indigo-500/25"
             >
               <Zap className="w-4 h-4" />
               <span>Earn Now</span>
             </Link>
             <Link
               href="/tasks?tab=post"
-              className="min-h-[44px] px-4 rounded-xl bg-[#131c2e]/90 hover:bg-[#1a253d] border border-[#2c3b59] text-slate-100 text-sm font-medium inline-flex items-center gap-2 active:scale-[0.98] transition-all whitespace-nowrap shrink-0"
+              className="min-h-[42px] px-4 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/15 backdrop-blur-md text-zinc-100 text-sm font-medium inline-flex items-center gap-2 active:scale-[0.98] transition-all whitespace-nowrap shrink-0"
             >
-              <PlusCircle className="w-4 h-4 text-cyan-400" />
+              <PlusCircle className="w-4 h-4 text-violet-300" />
               <span>Post Task</span>
             </Link>
             <Link
               href="/wallet?tab=deposit"
-              className="min-h-[44px] px-4 rounded-xl bg-[#131c2e]/90 hover:bg-[#1a253d] border border-[#2c3b59] text-slate-100 text-sm font-medium inline-flex items-center gap-2 active:scale-[0.98] transition-all whitespace-nowrap shrink-0"
+              className="min-h-[42px] px-4 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/15 backdrop-blur-md text-zinc-100 text-sm font-medium inline-flex items-center gap-2 active:scale-[0.98] transition-all whitespace-nowrap shrink-0"
             >
               <ArrowDownLeft className="w-4 h-4 text-emerald-400" />
               <span>Deposit</span>
             </Link>
           </div>
-        </section>
+        </motion.section>
 
         {/* Active Earnings Summary */}
-        <section className="lg:col-span-5 rounded-2xl border border-[#1d273b] bg-[#0e131f] p-6 flex flex-col justify-between gap-5">
+        <motion.section
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.32, delay: 0.04, ease: [0.16, 1, 0.3, 1] }}
+          className="lg:col-span-5 rounded-2xl border border-white/10 bg-white/[0.03] backdrop-blur-sm p-6 flex flex-col justify-between gap-5"
+        >
           <div>
-            <h2 className="text-sm font-semibold text-slate-100">Earnings summary</h2>
-            <p className="text-xs text-slate-400 mt-0.5">
+            <h2 className="text-sm font-semibold text-zinc-100">Earnings summary</h2>
+            <p className="text-xs text-zinc-400 mt-0.5">
               {config?.referral_bonus_percent ?? 5}% lifetime referral bonus on every payout
             </p>
           </div>
 
           <div className="grid grid-cols-2 gap-x-6 gap-y-5">
-            <div className="border-t border-[#1d273b] pt-3">
-              <p className="text-xs text-slate-400">Total earned</p>
+            <div className="border-t border-white/10 pt-3">
+              <p className="text-xs text-zinc-400">Total earned</p>
               <p className="font-mono tabular-nums text-xl font-semibold text-emerald-400 mt-1">
                 {formatUsdt(user?.total_earned ?? 0)}
               </p>
             </div>
-            <div className="border-t border-[#1d273b] pt-3">
-              <p className="text-xs text-slate-400">Total spent</p>
-              <p className="font-mono tabular-nums text-xl font-semibold text-slate-100 mt-1">
+            <div className="border-t border-white/10 pt-3">
+              <p className="text-xs text-zinc-400">Total spent</p>
+              <p className="font-mono tabular-nums text-xl font-semibold text-zinc-100 mt-1">
                 {formatUsdt(user?.total_spent ?? 0)}
               </p>
             </div>
-            <div className="border-t border-[#1d273b] pt-3">
-              <p className="text-xs text-slate-400">Tasks completed</p>
-              <p className="font-mono tabular-nums text-xl font-semibold text-cyan-300 mt-1">
+            <div className="border-t border-white/10 pt-3">
+              <p className="text-xs text-zinc-400">Tasks completed</p>
+              <p className="font-mono tabular-nums text-xl font-semibold text-violet-300 mt-1">
                 {user?.tasks_completed ?? 0}
               </p>
             </div>
-            <div className="border-t border-[#1d273b] pt-3">
-              <p className="text-xs text-slate-400">Referral bonus</p>
+            <div className="border-t border-white/10 pt-3">
+              <p className="text-xs text-zinc-400">Referral bonus</p>
               <p className="font-mono tabular-nums text-xl font-semibold text-indigo-300 mt-1">
                 {formatUsdt(user?.referral_earnings ?? 0)}
               </p>
             </div>
           </div>
-        </section>
+        </motion.section>
       </div>
 
       {/* Live Performance Analyst Card */}
@@ -172,32 +187,32 @@ export function HomeView() {
       {/* Featured Live Tasks */}
       <section className="space-y-3">
         <div className="flex items-center justify-between gap-4">
-          <h2 className="text-lg font-semibold text-slate-50">Featured tasks</h2>
+          <h2 className="text-lg font-semibold text-zinc-50">Featured tasks</h2>
           <Link
             href="/tasks"
-            className="text-xs font-medium text-cyan-400 hover:text-cyan-300 inline-flex items-center gap-1 whitespace-nowrap"
+            className="text-xs font-medium text-indigo-400 hover:text-indigo-300 inline-flex items-center gap-1 whitespace-nowrap transition-colors"
           >
             <span>See all</span>
             <ChevronRight className="w-3.5 h-3.5" />
           </Link>
         </div>
 
-        <div className="rounded-2xl border border-[#1d273b] bg-[#0e131f] divide-y divide-[#1a2335]">
+        <div className="rounded-2xl border border-white/10 bg-white/[0.03] backdrop-blur-sm divide-y divide-white/[0.06] overflow-hidden">
           {loadingTasks ? (
-            <div className="p-5 space-y-4 animate-pulse">
-              <div className="h-12 rounded-lg bg-[#141c2c]" />
-              <div className="h-12 rounded-lg bg-[#141c2c]" />
-              <div className="h-12 rounded-lg bg-[#141c2c]" />
+            <div className="p-5 space-y-3 animate-pulse">
+              <div className="h-14 rounded-xl bg-white/[0.04]" />
+              <div className="h-14 rounded-xl bg-white/[0.04]" />
+              <div className="h-14 rounded-xl bg-white/[0.04]" />
             </div>
           ) : featuredTasks.length === 0 ? (
             <div className="p-8 text-center space-y-2">
-              <p className="text-sm font-medium text-slate-200">No live tasks right now</p>
-              <p className="text-xs text-slate-400">
+              <p className="text-sm font-medium text-zinc-200">No live tasks right now</p>
+              <p className="text-xs text-zinc-400">
                 Launch the first campaign and reach active members instantly.
               </p>
               <Link
                 href="/tasks?tab=post"
-                className="inline-flex min-h-[40px] px-4 mt-2 rounded-xl bg-indigo-500 text-white text-xs font-medium items-center"
+                className="inline-flex min-h-[40px] px-4 mt-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium items-center transition-colors"
               >
                 Post Task
               </Link>
@@ -210,23 +225,23 @@ export function HomeView() {
                 <Link
                   key={task.id}
                   href={`/tasks?task=${task.id}`}
-                  className="flex items-center gap-3.5 px-4 sm:px-5 py-4 hover:bg-[#131b2c] transition-colors group"
+                  className="flex items-center gap-3.5 px-4 sm:px-5 py-4 hover:bg-white/[0.04] transition-all group"
                 >
-                  <div className="w-10 h-10 rounded-xl bg-[#141c2d] border border-[#233049] flex items-center justify-center shrink-0">
+                  <div className="w-10 h-10 rounded-xl bg-white/[0.04] border border-white/10 group-hover:border-indigo-400/30 flex items-center justify-center shrink-0 transition-colors">
                     <CategoryIcon category={task.category} className="w-4 h-4" />
                   </div>
 
                   <div className="min-w-0 flex-1">
-                    <p className="text-sm font-medium text-slate-100 truncate group-hover:text-white transition-colors">
+                    <p className="text-sm font-medium text-zinc-100 truncate group-hover:text-white transition-colors">
                       {task.title}
                     </p>
-                    <p className="text-xs text-slate-400 truncate mt-0.5">
+                    <p className="text-xs text-zinc-400 truncate mt-0.5">
                       {CATEGORY_LABELS[task.category]}
-                      <span aria-hidden="true" className="mx-1.5 text-slate-600">
+                      <span aria-hidden="true" className="mx-1.5 text-zinc-600">
                         ·
                       </span>
                       <span className="tabular-nums">{task.remaining_slots} left</span>
-                      <span aria-hidden="true" className="mx-1.5 text-slate-600">
+                      <span aria-hidden="true" className="mx-1.5 text-zinc-600">
                         ·
                       </span>
                       <span>{TASK_TYPE_LABELS[task.task_type || 'manual_ss']}</span>
@@ -238,17 +253,17 @@ export function HomeView() {
                       +{formatUsdt(task.reward_usdt)}
                     </p>
                     {isDone ? (
-                      <p className="inline-flex items-center gap-1 text-[11px] text-emerald-400 mt-0.5">
-                        <CheckCircle2 className="w-3 h-3" />
+                      <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 mt-0.5">
+                        <CheckCircle2 className="w-2.5 h-2.5" />
                         Done
-                      </p>
+                      </span>
                     ) : isPending ? (
-                      <p className="inline-flex items-center gap-1 text-[11px] text-amber-400 mt-0.5">
-                        <Clock className="w-3 h-3" />
+                      <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium bg-amber-500/10 text-amber-300 border border-amber-500/20 mt-0.5">
+                        <Clock className="w-2.5 h-2.5" />
                         Pending
-                      </p>
+                      </span>
                     ) : (
-                      <p className="text-[11px] text-slate-500 mt-0.5">USDT</p>
+                      <p className="text-[11px] text-zinc-500 mt-0.5">USDT</p>
                     )}
                   </div>
                 </Link>

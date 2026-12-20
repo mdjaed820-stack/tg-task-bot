@@ -386,24 +386,24 @@ export function TasksView() {
   function renderVerificationTag(type: TaskVerificationType) {
     if (type === 'auto_join') {
       return (
-        <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
-          <ShieldCheck className="w-3.5 h-3.5" />
+        <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+          <ShieldCheck className="w-3 h-3" />
           Auto Verify
         </span>
       );
     }
     if (type === 'view_redirect') {
       return (
-        <span className="inline-flex items-center gap-1 text-cyan-400 font-medium">
-          <Eye className="w-3.5 h-3.5" />
+        <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium bg-violet-500/10 text-violet-300 border border-violet-500/20">
+          <Eye className="w-3 h-3" />
           Instant View
         </span>
       );
     }
     return (
-      <span className="inline-flex items-center gap-1 text-indigo-300 font-medium">
-        <Camera className="w-3.5 h-3.5" />
-        Screenshot Proof
+      <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium bg-indigo-500/10 text-indigo-300 border border-indigo-400/20">
+        <Camera className="w-3 h-3" />
+        Screenshot
       </span>
     );
   }
@@ -413,20 +413,23 @@ export function TasksView() {
       {/* Page Heading + Segmented Tab Bar */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-50">Tasks</h1>
-          <p className="text-sm text-slate-400 mt-0.5">
+          <h1 className="text-2xl font-semibold tracking-tight text-zinc-50">Tasks</h1>
+          <p className="text-sm text-zinc-400 mt-0.5">
             Complete verified tasks for instant USDT rewards or launch your own campaign.
           </p>
         </div>
 
-        <div className="inline-flex items-center p-1 rounded-xl bg-[#0e131f] border border-[#1d273b] self-start sm:self-auto">
+        <div className="inline-flex items-center p-1 rounded-xl bg-white/[0.03] border border-white/10 self-start sm:self-auto">
           {(
             [
               { id: 'earn', label: 'Earn' },
               { id: 'post', label: 'Post Task' },
               {
                 id: 'mine',
-                label: pendingReviewsCount > 0 ? `My Posted (${pendingReviewsCount})` : 'My Posted Tasks',
+                label:
+                  pendingReviewsCount > 0
+                    ? `My Posted (${pendingReviewsCount})`
+                    : 'My Posted Tasks',
               },
             ] as const
           ).map((item) => (
@@ -434,10 +437,10 @@ export function TasksView() {
               key={item.id}
               type="button"
               onClick={() => setTab(item.id)}
-              className={`min-h-[40px] px-3.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+              className={`min-h-[38px] px-3.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
                 tab === item.id
-                  ? 'bg-indigo-500 text-white'
-                  : 'text-slate-400 hover:text-slate-100'
+                  ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-500/25'
+                  : 'text-zinc-400 hover:text-zinc-100'
               }`}
             >
               {item.label}
@@ -455,10 +458,10 @@ export function TasksView() {
                 key={cat.value}
                 type="button"
                 onClick={() => setCategory(cat.value)}
-                className={`min-h-[38px] px-3.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 border transition-colors ${
+                className={`min-h-[36px] px-3.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 border transition-all ${
                   category === cat.value
-                    ? 'bg-[#172036] border-cyan-500/60 text-cyan-300'
-                    : 'bg-[#0e131f] border-[#1d273b] text-slate-400 hover:text-slate-100'
+                    ? 'bg-indigo-500/15 border-indigo-400/40 text-indigo-200'
+                    : 'bg-white/[0.03] border-white/10 text-zinc-400 hover:text-zinc-100 hover:border-white/20'
                 }`}
               >
                 {cat.label}
@@ -469,13 +472,16 @@ export function TasksView() {
           {loading ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 animate-pulse">
               {[1, 2, 3, 4].map((i) => (
-                <div key={i} className="h-44 rounded-2xl bg-[#0e131f] border border-[#1d273b]" />
+                <div
+                  key={i}
+                  className="h-48 rounded-2xl bg-white/[0.03] border border-white/10"
+                />
               ))}
             </div>
           ) : tasks.length === 0 ? (
-            <div className="rounded-2xl border border-[#1d273b] bg-[#0e131f] p-10 text-center space-y-2">
-              <p className="text-sm font-medium text-slate-200">No active tasks available yet</p>
-              <p className="text-xs text-slate-400">
+            <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-10 text-center space-y-2">
+              <p className="text-sm font-medium text-zinc-200">No active tasks available yet</p>
+              <p className="text-xs text-zinc-400">
                 Check back shortly for new tasks or publish a campaign of your own.
               </p>
             </div>
@@ -486,7 +492,10 @@ export function TasksView() {
                 const type: TaskVerificationType = task.task_type || 'manual_ss';
                 const progressRatio =
                   task.total_slots > 0
-                    ? Math.min(1, Math.max(0, (task.total_slots - task.remaining_slots) / task.total_slots))
+                    ? Math.min(
+                        1,
+                        Math.max(0, (task.total_slots - task.remaining_slots) / task.total_slots)
+                      )
                     : 0;
                 const isVerifying = verifyingTaskId === task.id;
                 const isOpening = openingPostId === task.id;
@@ -498,28 +507,25 @@ export function TasksView() {
                     animate={{ opacity: 1, y: 0 }}
                     transition={{
                       duration: 0.22,
-                      delay: Math.min(idx * 0.035, 0.25),
+                      delay: Math.min(idx * 0.03, 0.24),
                       ease: [0.16, 1, 0.3, 1],
                     }}
-                    className="rounded-2xl border border-[#1d273b] bg-[#0e131f] p-5 flex flex-col justify-between gap-4 hover:border-[#2c3b59] transition-colors"
+                    className="rounded-2xl border border-white/10 bg-white/[0.03] backdrop-blur-sm p-5 flex flex-col justify-between gap-4 hover:-translate-y-0.5 hover:border-indigo-400/30 hover:bg-white/[0.045] transition-all"
                   >
                     <div className="space-y-3">
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-start gap-3 min-w-0">
-                          <div className="w-10 h-10 rounded-xl bg-[#141c2d] border border-[#233049] flex items-center justify-center shrink-0">
+                          <div className="w-10 h-10 rounded-xl bg-white/[0.04] border border-white/10 flex items-center justify-center shrink-0">
                             <CategoryIcon category={task.category} className="w-4 h-4" />
                           </div>
                           <div className="min-w-0">
-                            <h2 className="text-sm font-semibold text-slate-50 leading-snug">
+                            <h2 className="text-sm font-semibold text-zinc-50 leading-snug">
                               {task.title}
                             </h2>
-                            <p className="text-xs text-slate-400 mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                            <div className="text-xs text-zinc-400 mt-1.5 flex flex-wrap items-center gap-1.5">
                               <span>{CATEGORY_LABELS[task.category]}</span>
-                              <span aria-hidden="true" className="text-slate-600">
-                                ·
-                              </span>
                               {renderVerificationTag(type)}
-                            </p>
+                            </div>
                           </div>
                         </div>
 
@@ -527,24 +533,24 @@ export function TasksView() {
                           <p className="font-mono tabular-nums text-base font-semibold text-emerald-400">
                             +{formatUsdt(task.reward_usdt)}
                           </p>
-                          <p className="text-[11px] text-slate-500">USDT</p>
+                          <p className="text-[11px] text-zinc-500">USDT</p>
                         </div>
                       </div>
 
                       {task.description && (
-                        <p className="text-xs text-slate-300 leading-relaxed line-clamp-2">
+                        <p className="text-xs text-zinc-300 leading-relaxed line-clamp-2">
                           {task.description}
                         </p>
                       )}
 
                       <div className="space-y-1.5">
-                        <div className="h-1.5 w-full rounded-full bg-[#172034] overflow-hidden">
+                        <div className="h-1.5 w-full rounded-full bg-white/[0.06] overflow-hidden">
                           <div
-                            className="h-full w-full bg-gradient-to-r from-indigo-500 to-cyan-400 origin-left transition-transform duration-300"
+                            className="h-full w-full bg-gradient-to-r from-indigo-500 via-violet-400 to-emerald-400 origin-left transition-transform duration-300"
                             style={{ transform: `scaleX(${progressRatio})` }}
                           />
                         </div>
-                        <div className="flex items-center justify-between text-[11px] text-slate-400 tabular-nums">
+                        <div className="flex items-center justify-between text-[11px] text-zinc-400 tabular-nums">
                           <span>
                             {task.remaining_slots} of {task.total_slots} slots open
                           </span>
@@ -554,18 +560,18 @@ export function TasksView() {
                     </div>
 
                     {/* Action Bar customized per Task Verification Type */}
-                    <div className="flex items-center justify-between gap-2.5 pt-1">
+                    <div className="flex items-center justify-between gap-2.5 pt-2 border-t border-white/[0.06]">
                       {task.my_submission_status ? (
                         <>
                           <button
                             type="button"
                             onClick={() => openExternalUrl(task.target_url)}
-                            className="min-h-[42px] px-3 rounded-xl text-xs font-medium text-slate-400 hover:text-white hover:bg-[#161f33] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                            className="min-h-[40px] px-3 rounded-xl text-xs font-medium text-zinc-400 hover:text-white hover:bg-white/[0.06] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                           >
                             <ExternalLink className="w-3.5 h-3.5" />
                             Open Link
                           </button>
-                          <div className="min-h-[42px] px-3 flex items-center">
+                          <div className="min-h-[40px] px-1 flex items-center">
                             <StatusText status={task.my_submission_status} />
                           </div>
                         </>
@@ -574,28 +580,30 @@ export function TasksView() {
                           <button
                             type="button"
                             onClick={() => openExternalUrl(task.target_url)}
-                            className="min-h-[42px] px-3 rounded-xl text-xs font-medium text-slate-400 hover:text-white hover:bg-[#161f33] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                            className="min-h-[40px] px-3 rounded-xl text-xs font-medium text-zinc-400 hover:text-white hover:bg-white/[0.06] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                           >
                             <ExternalLink className="w-3.5 h-3.5" />
                             Open Link
                           </button>
-                          <span className="text-xs text-slate-500 pr-2">Your campaign</span>
+                          <span className="rounded-full px-2.5 py-0.5 text-[11px] font-medium bg-zinc-500/10 text-zinc-400 border border-white/10">
+                            Your campaign
+                          </span>
                         </>
                       ) : type === 'auto_join' ? (
                         <>
                           <button
                             type="button"
                             onClick={() => openExternalUrl(task.target_url)}
-                            className="min-h-[42px] px-3.5 rounded-xl bg-[#151f33] hover:bg-[#1c2944] border border-[#263552] text-xs font-medium text-slate-100 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                            className="min-h-[40px] px-3.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-xs font-medium text-zinc-100 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                           >
-                            <ExternalLink className="w-3.5 h-3.5 text-cyan-400" />
+                            <ExternalLink className="w-3.5 h-3.5 text-indigo-400" />
                             Join Channel
                           </button>
                           <button
                             type="button"
                             disabled={isVerifying}
                             onClick={() => void handleAutoJoinVerify(task)}
-                            className="min-h-[42px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-[#052016] text-xs font-semibold inline-flex items-center gap-1.5 active:scale-[0.98] transition-all whitespace-nowrap"
+                            className="min-h-[40px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-zinc-950 text-xs font-semibold inline-flex items-center gap-1.5 active:scale-[0.98] transition-all whitespace-nowrap shadow-sm shadow-emerald-500/20"
                           >
                             {isVerifying ? (
                               <>
@@ -612,14 +620,14 @@ export function TasksView() {
                         </>
                       ) : type === 'view_redirect' ? (
                         <>
-                          <span className="text-xs text-slate-400">
+                          <span className="text-xs text-zinc-400">
                             Credits once on post open
                           </span>
                           <button
                             type="button"
                             disabled={isOpening}
                             onClick={() => handleOpenRedirectPost(task)}
-                            className="min-h-[42px] px-4 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 text-[#051b24] text-xs font-semibold inline-flex items-center gap-1.5 active:scale-[0.98] transition-all whitespace-nowrap"
+                            className="min-h-[40px] px-4 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 active:scale-[0.98] transition-all whitespace-nowrap shadow-sm shadow-violet-500/25"
                           >
                             {isOpening ? (
                               <>
@@ -639,7 +647,7 @@ export function TasksView() {
                           <button
                             type="button"
                             onClick={() => openExternalUrl(task.target_url)}
-                            className="min-h-[42px] px-3 rounded-xl text-xs font-medium text-slate-300 hover:text-white hover:bg-[#161f33] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                            className="min-h-[40px] px-3 rounded-xl text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/[0.06] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                           >
                             <ExternalLink className="w-3.5 h-3.5" />
                             Open Link
@@ -647,7 +655,7 @@ export function TasksView() {
                           <button
                             type="button"
                             onClick={() => openProofModal(task)}
-                            className="min-h-[42px] px-4 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-medium inline-flex items-center gap-1.5 active:scale-[0.98] transition-all whitespace-nowrap"
+                            className="min-h-[40px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium inline-flex items-center gap-1.5 active:scale-[0.98] transition-all whitespace-nowrap shadow-sm shadow-indigo-500/25"
                           >
                             <Camera className="w-3.5 h-3.5" />
                             Submit Proof
@@ -669,17 +677,17 @@ export function TasksView() {
           onSubmit={handleCreateTask}
           className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start"
         >
-          <div className="lg:col-span-8 rounded-2xl border border-[#1d273b] bg-[#0e131f] p-5 sm:p-6 space-y-5">
+          <div className="lg:col-span-8 rounded-2xl border border-white/10 bg-white/[0.03] backdrop-blur-sm p-5 sm:p-6 space-y-5">
             <div>
-              <h2 className="text-base font-semibold text-slate-50">Campaign details</h2>
-              <p className="text-xs text-slate-400 mt-0.5">
+              <h2 className="text-base font-semibold text-zinc-50">Campaign details</h2>
+              <p className="text-xs text-zinc-400 mt-0.5">
                 Funds are reserved from your USDT balance and released only when completions verify.
               </p>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <label className="sm:col-span-2 block space-y-1.5">
-                <span className="text-xs font-medium text-slate-300">Task title</span>
+                <span className="text-xs font-medium text-zinc-300">Task title</span>
                 <input
                   required
                   minLength={4}
@@ -687,12 +695,12 @@ export function TasksView() {
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder="e.g. Join our official Telegram announcements channel"
-                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#090d16] border border-[#233049] text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-400"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#0b0d14] border border-white/10 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-indigo-400"
                 />
               </label>
 
               <label className="block space-y-1.5">
-                <span className="text-xs font-medium text-slate-300">Verification type</span>
+                <span className="text-xs font-medium text-zinc-300">Verification type</span>
                 <select
                   value={taskType}
                   onChange={(e) => {
@@ -701,7 +709,7 @@ export function TasksView() {
                     if (nextType === 'auto_join') setTaskCategory('telegram_join');
                     if (nextType === 'view_redirect') setTaskCategory('visit_link');
                   }}
-                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#090d16] border border-[#233049] text-sm text-slate-100 focus:outline-none focus:border-indigo-400"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#0b0d14] border border-white/10 text-sm text-zinc-100 focus:outline-none focus:border-indigo-400"
                 >
                   {(Object.entries(TASK_TYPE_LABELS) as Array<[TaskVerificationType, string]>).map(
                     ([key, label]) => (
@@ -714,11 +722,11 @@ export function TasksView() {
               </label>
 
               <label className="block space-y-1.5">
-                <span className="text-xs font-medium text-slate-300">Category</span>
+                <span className="text-xs font-medium text-zinc-300">Category</span>
                 <select
                   value={taskCategory}
                   onChange={(e) => setTaskCategory(e.target.value as TaskCategory)}
-                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#090d16] border border-[#233049] text-sm text-slate-100 focus:outline-none focus:border-indigo-400"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#0b0d14] border border-white/10 text-sm text-zinc-100 focus:outline-none focus:border-indigo-400"
                 >
                   {Object.entries(CATEGORY_LABELS).map(([key, label]) => (
                     <option key={key} value={key}>
@@ -730,7 +738,7 @@ export function TasksView() {
 
               {taskType === 'auto_join' && (
                 <label className="sm:col-span-2 block space-y-1.5">
-                  <span className="text-xs font-medium text-slate-300">
+                  <span className="text-xs font-medium text-zinc-300">
                     Channel / Group ID or @username
                   </span>
                   <input
@@ -738,13 +746,13 @@ export function TasksView() {
                     value={chatId}
                     onChange={(e) => setChatId(e.target.value)}
                     placeholder="@YourChannel or -1001234567890"
-                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#090d16] border border-[#233049] font-mono text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-400"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#0b0d14] border border-white/10 font-mono text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-indigo-400"
                   />
                 </label>
               )}
 
               <label className="sm:col-span-2 block space-y-1.5">
-                <span className="text-xs font-medium text-slate-300">
+                <span className="text-xs font-medium text-zinc-300">
                   {taskType === 'auto_join'
                     ? 'Invite URL'
                     : taskType === 'view_redirect'
@@ -761,12 +769,12 @@ export function TasksView() {
                       ? 'https://t.me/YourChannel/123'
                       : 'https://t.me/YourChannel'
                   }
-                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#090d16] border border-[#233049] text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-400"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#0b0d14] border border-white/10 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-indigo-400"
                 />
               </label>
 
               <label className="block space-y-1.5">
-                <span className="text-xs font-medium text-slate-300">Reward per user (USDT)</span>
+                <span className="text-xs font-medium text-zinc-300">Reward per user (USDT)</span>
                 <input
                   required
                   type="number"
@@ -774,12 +782,12 @@ export function TasksView() {
                   step="0.01"
                   value={rewardUsdt}
                   onChange={(e) => setRewardUsdt(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#090d16] border border-[#233049] font-mono tabular-nums text-sm text-emerald-400 focus:outline-none focus:border-indigo-400"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#0b0d14] border border-white/10 font-mono tabular-nums text-sm text-emerald-400 focus:outline-none focus:border-indigo-400"
                 />
               </label>
 
               <label className="block space-y-1.5">
-                <span className="text-xs font-medium text-slate-300">Total slots</span>
+                <span className="text-xs font-medium text-zinc-300">Total slots</span>
                 <input
                   required
                   type="number"
@@ -788,13 +796,13 @@ export function TasksView() {
                   step="1"
                   value={totalSlots}
                   onChange={(e) => setTotalSlots(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#090d16] border border-[#233049] font-mono tabular-nums text-sm text-slate-100 focus:outline-none focus:border-indigo-400"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#0b0d14] border border-white/10 font-mono tabular-nums text-sm text-zinc-100 focus:outline-none focus:border-indigo-400"
                 />
               </label>
 
               {taskType === 'manual_ss' && (
                 <label className="sm:col-span-2 block space-y-1.5">
-                  <span className="text-xs font-medium text-slate-300">Proof instructions</span>
+                  <span className="text-xs font-medium text-zinc-300">Proof instructions</span>
                   <input
                     required
                     minLength={4}
@@ -802,13 +810,13 @@ export function TasksView() {
                     value={proofInstructions}
                     onChange={(e) => setProofInstructions(e.target.value)}
                     placeholder="e.g. Upload a screenshot showing your follow or completed action"
-                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#090d16] border border-[#233049] text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-400"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#0b0d14] border border-white/10 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-indigo-400"
                   />
                 </label>
               )}
 
               <label className="sm:col-span-2 block space-y-1.5">
-                <span className="text-xs font-medium text-slate-300">
+                <span className="text-xs font-medium text-zinc-300">
                   Short description (optional)
                 </span>
                 <textarea
@@ -817,7 +825,7 @@ export function TasksView() {
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder="Explain the exact action members should take."
-                  className="w-full px-3.5 py-3 rounded-xl bg-[#090d16] border border-[#233049] text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-400 resize-none"
+                  className="w-full px-3.5 py-3 rounded-xl bg-[#0b0d14] border border-white/10 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-indigo-400 resize-none"
                 />
               </label>
             </div>
@@ -831,8 +839,8 @@ export function TasksView() {
                   className="mt-1 w-4 h-4 accent-indigo-500 rounded"
                 />
                 <div>
-                  <p className="text-sm font-medium text-slate-100">Auto-approve submissions</p>
-                  <p className="text-xs text-slate-400">
+                  <p className="text-sm font-medium text-zinc-100">Auto-approve submissions</p>
+                  <p className="text-xs text-zinc-400">
                     Release USDT immediately when proof is submitted instead of reviewing manually.
                   </p>
                 </div>
@@ -841,41 +849,41 @@ export function TasksView() {
           </div>
 
           {/* Live Total Cost Summary */}
-          <aside className="lg:col-span-4 rounded-2xl border border-[#24314a] bg-[#0e131f] p-5 sm:p-6 space-y-5 lg:sticky lg:top-20">
-            <h3 className="text-sm font-semibold text-slate-100">Budget breakdown</h3>
+          <aside className="lg:col-span-4 rounded-2xl border border-white/10 bg-[#0f111a]/90 backdrop-blur-xl p-5 sm:p-6 space-y-5 lg:sticky lg:top-20 shadow-xl shadow-black/20">
+            <h3 className="text-sm font-semibold text-zinc-100">Budget breakdown</h3>
 
             <dl className="space-y-3 text-sm">
               <div className="flex items-center justify-between">
-                <dt className="text-slate-400">Reward × Slots</dt>
-                <dd className="font-mono tabular-nums text-slate-100">
+                <dt className="text-zinc-400">Reward × Slots</dt>
+                <dd className="font-mono tabular-nums text-zinc-100">
                   {formatUsdt(baseBudget)} USDT
                 </dd>
               </div>
               {feePercent > 0 && (
                 <div className="flex items-center justify-between">
-                  <dt className="text-slate-400">Service fee ({feePercent}%)</dt>
-                  <dd className="font-mono tabular-nums text-slate-300">
+                  <dt className="text-zinc-400">Service fee ({feePercent}%)</dt>
+                  <dd className="font-mono tabular-nums text-zinc-300">
                     {formatUsdt(platformFee)} USDT
                   </dd>
                 </div>
               )}
-              <div className="flex items-center justify-between pt-3 border-t border-[#1d273b]">
-                <dt className="font-medium text-slate-100">Total cost</dt>
-                <dd className="font-mono tabular-nums text-xl font-semibold text-cyan-300">
+              <div className="flex items-center justify-between pt-3 border-t border-white/10">
+                <dt className="font-medium text-zinc-100">Total cost</dt>
+                <dd className="font-mono tabular-nums text-xl font-semibold text-indigo-300">
                   {formatUsdt(totalCost)} USDT
                 </dd>
               </div>
               <div className="flex items-center justify-between text-xs">
-                <dt className="text-slate-400">Current balance</dt>
+                <dt className="text-zinc-400">Current balance</dt>
                 <dd className="font-mono tabular-nums text-emerald-400">
                   {formatUsdt(walletBalance)} USDT
                 </dd>
               </div>
               <div className="flex items-center justify-between text-xs">
-                <dt className="text-slate-400">Remaining after post</dt>
+                <dt className="text-zinc-400">Remaining after post</dt>
                 <dd
                   className={`font-mono tabular-nums ${
-                    hasSufficientBalance ? 'text-slate-200' : 'text-rose-400'
+                    hasSufficientBalance ? 'text-zinc-200' : 'text-rose-400'
                   }`}
                 >
                   {formatUsdt(walletBalance - totalCost)} USDT
@@ -884,7 +892,7 @@ export function TasksView() {
             </dl>
 
             {!hasSufficientBalance && totalCost > 0 && (
-              <div className="flex items-start gap-2 p-3 rounded-xl bg-rose-500/10 text-rose-300 text-xs">
+              <div className="flex items-start gap-2 p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-300 text-xs">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>
                   Insufficient balance.{' '}
@@ -898,7 +906,7 @@ export function TasksView() {
             <button
               type="submit"
               disabled={creatingTask || !hasSufficientBalance}
-              className="w-full min-h-[48px] rounded-xl bg-indigo-500 hover:bg-indigo-400 disabled:bg-[#1a2335] disabled:text-slate-500 text-white text-sm font-medium active:scale-[0.98] transition-all inline-flex items-center justify-center gap-2"
+              className="w-full min-h-[46px] rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:bg-white/[0.06] disabled:text-zinc-500 text-white text-sm font-medium active:scale-[0.98] transition-all inline-flex items-center justify-center gap-2 shadow-sm shadow-indigo-500/25 disabled:shadow-none"
             >
               <Send className="w-4 h-4" />
               <span>{creatingTask ? 'Publishing…' : 'Publish Task'}</span>
@@ -913,28 +921,28 @@ export function TasksView() {
           {/* Pending Proofs Review Queue */}
           <section className="space-y-3">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-slate-100">Submitted proofs to review</h2>
-              <span className="text-xs text-slate-400 tabular-nums">
+              <h2 className="text-base font-semibold text-zinc-100">Submitted proofs to review</h2>
+              <span className="rounded-full px-2.5 py-0.5 text-[11px] font-medium tabular-nums bg-amber-500/10 text-amber-300 border border-amber-500/20">
                 {pendingReviewsCount} pending
               </span>
             </div>
 
             {loading ? (
-              <div className="h-28 rounded-2xl bg-[#0e131f] animate-pulse" />
+              <div className="h-28 rounded-2xl bg-white/[0.03] border border-white/10 animate-pulse" />
             ) : reviewQueue.length === 0 ? (
-              <div className="rounded-2xl border border-[#1d273b] bg-[#0e131f] p-8 text-center">
-                <ClipboardCheck className="w-7 h-7 text-slate-500 mx-auto mb-2" />
-                <p className="text-sm text-slate-300">No proof submissions yet</p>
-                <p className="text-xs text-slate-500 mt-1">
+              <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-8 text-center">
+                <ClipboardCheck className="w-7 h-7 text-zinc-500 mx-auto mb-2" />
+                <p className="text-sm text-zinc-300">No proof submissions yet</p>
+                <p className="text-xs text-zinc-500 mt-1">
                   Submitted member proofs will appear here for 1-click payout release.
                 </p>
               </div>
             ) : (
-              <div className="rounded-2xl border border-[#1d273b] bg-[#0e131f] divide-y divide-[#1a2335]">
+              <div className="rounded-2xl border border-white/10 bg-white/[0.03] divide-y divide-white/[0.06] overflow-hidden">
                 {reviewQueue.map((sub) => (
                   <div
                     key={sub.id}
-                    className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                    className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-white/[0.02] transition-colors"
                   >
                     <div className="min-w-0 flex-1 flex items-start gap-3.5">
                       {sub.proof_image_base64 && (
@@ -942,44 +950,44 @@ export function TasksView() {
                           type="button"
                           onClick={() => setLightboxImage(sub.proof_image_base64!)}
                           aria-label="Enlarge proof screenshot"
-                          className="relative w-16 h-16 rounded-xl overflow-hidden border border-[#263552] bg-[#090d16] shrink-0 group"
+                          className="relative w-16 h-16 rounded-xl overflow-hidden border border-white/15 bg-[#0b0d14] shrink-0 group"
                         >
                           <img
                             src={sub.proof_image_base64}
                             alt="Submitted proof screenshot"
                             className="w-full h-full object-cover"
                           />
-                          <span className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                          <span className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
                             <ZoomIn className="w-4 h-4 text-white" />
                           </span>
                         </button>
                       )}
 
                       <div className="min-w-0 flex-1 space-y-1">
-                        <p className="text-sm font-medium text-slate-100 truncate">
+                        <p className="text-sm font-medium text-zinc-100 truncate">
                           {sub.task_title}
                         </p>
-                        <p className="text-xs text-slate-400">
+                        <p className="text-xs text-zinc-400">
                           {sub.worker_name}
                           {sub.worker_username ? ` (@${sub.worker_username})` : ''}
-                          <span aria-hidden="true" className="mx-1.5 text-slate-600">
+                          <span aria-hidden="true" className="mx-1.5 text-zinc-600">
                             ·
                           </span>
                           <span className="font-mono tabular-nums text-emerald-400">
                             {formatUsdt(sub.reward_usdt)} USDT
                           </span>
-                          <span aria-hidden="true" className="mx-1.5 text-slate-600">
+                          <span aria-hidden="true" className="mx-1.5 text-zinc-600">
                             ·
                           </span>
                           <span>{formatRelativeDate(sub.created_at)}</span>
                         </p>
-                        <p className="text-xs text-slate-200 bg-[#090d16] rounded-lg px-3 py-2 mt-2 border border-[#1c263a]">
+                        <p className="text-xs text-zinc-200 bg-[#0b0d14] rounded-lg px-3 py-2 mt-2 border border-white/[0.08]">
                           {sub.proof_text}
                           {sub.proof_url && (
                             <button
                               type="button"
                               onClick={() => openExternalUrl(sub.proof_url!)}
-                              className="inline-flex items-center gap-1 text-cyan-400 hover:underline ml-2"
+                              className="inline-flex items-center gap-1 text-indigo-400 hover:underline ml-2"
                             >
                               Proof link
                               <ExternalLink className="w-3 h-3" />
@@ -996,7 +1004,7 @@ export function TasksView() {
                             type="button"
                             disabled={reviewingId === sub.id}
                             onClick={() => void handleReview(sub.id, 'approved')}
-                            className="min-h-[42px] px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#052016] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                            className="min-h-[40px] px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
                           >
                             <Check className="w-4 h-4" />
                             Approve
@@ -1005,7 +1013,7 @@ export function TasksView() {
                             type="button"
                             disabled={reviewingId === sub.id}
                             onClick={() => void handleReview(sub.id, 'rejected')}
-                            className="min-h-[42px] px-3.5 rounded-xl bg-[#182133] hover:bg-rose-500/20 hover:text-rose-300 border border-[#28354f] text-slate-300 text-xs font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                            className="min-h-[40px] px-3.5 rounded-xl bg-white/[0.05] hover:bg-rose-500/15 hover:text-rose-300 border border-white/10 text-zinc-300 text-xs font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
                           >
                             <X className="w-4 h-4" />
                             Reject
@@ -1023,14 +1031,14 @@ export function TasksView() {
 
           {/* Posted Campaigns List */}
           <section className="space-y-3">
-            <h2 className="text-base font-semibold text-slate-100">Your posted campaigns</h2>
+            <h2 className="text-base font-semibold text-zinc-100">Your posted campaigns</h2>
             {postedTasks.length === 0 ? (
-              <div className="rounded-2xl border border-[#1d273b] bg-[#0e131f] p-8 text-center space-y-2">
-                <p className="text-sm text-slate-300">You have not posted a task yet</p>
+              <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-8 text-center space-y-2">
+                <p className="text-sm text-zinc-300">You have not posted a task yet</p>
                 <button
                   type="button"
                   onClick={() => setTab('post')}
-                  className="min-h-[42px] px-4 rounded-xl bg-indigo-500 text-white text-xs font-medium"
+                  className="min-h-[40px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium transition-colors"
                 >
                   Create your first task
                 </button>
@@ -1042,16 +1050,16 @@ export function TasksView() {
                   return (
                     <div
                       key={t.id}
-                      className="rounded-2xl border border-[#1d273b] bg-[#0e131f] p-5 space-y-3"
+                      className="rounded-2xl border border-white/10 bg-white/[0.03] p-5 space-y-3 hover:border-white/20 transition-colors"
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
-                          <h3 className="text-sm font-semibold text-slate-100 truncate">
+                          <h3 className="text-sm font-semibold text-zinc-100 truncate">
                             {t.title}
                           </h3>
-                          <p className="text-xs text-slate-400 mt-1">
+                          <p className="text-xs text-zinc-400 mt-1">
                             {TASK_TYPE_LABELS[t.task_type || 'manual_ss']}
-                            <span aria-hidden="true" className="mx-1.5 text-slate-600">
+                            <span aria-hidden="true" className="mx-1.5 text-zinc-600">
                               ·
                             </span>
                             <span className="font-mono tabular-nums text-emerald-400">
@@ -1063,13 +1071,13 @@ export function TasksView() {
                       </div>
 
                       <div className="space-y-1.5">
-                        <div className="h-1.5 rounded-full bg-[#172034] overflow-hidden">
+                        <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
                           <div
-                            className="h-full w-full bg-emerald-400 origin-left transition-transform duration-300"
+                            className="h-full w-full bg-gradient-to-r from-emerald-500 to-emerald-400 origin-left transition-transform duration-300"
                             style={{ transform: `scaleX(${Math.min(1, ratio)})` }}
                           />
                         </div>
-                        <div className="flex items-center justify-between text-xs text-slate-400 tabular-nums">
+                        <div className="flex items-center justify-between text-xs text-zinc-400 tabular-nums">
                           <span>
                             {t.completed_slots} / {t.total_slots} paid
                           </span>
@@ -1078,17 +1086,17 @@ export function TasksView() {
                       </div>
 
                       {t.status === 'active' && (
-                        <div className="flex items-center justify-between pt-2 border-t border-[#1a2335]">
-                          <span className="text-xs text-slate-400">
+                        <div className="flex items-center justify-between pt-2 border-t border-white/[0.06]">
+                          <span className="text-xs text-zinc-400">
                             Refundable:{' '}
-                            <span className="font-mono tabular-nums text-slate-200">
+                            <span className="font-mono tabular-nums text-zinc-200">
                               {formatUsdt(t.remaining_slots * t.reward_usdt)} USDT
                             </span>
                           </span>
                           <button
                             type="button"
                             onClick={() => void handleCancelTask(t.id)}
-                            className="min-h-[38px] px-3 rounded-lg text-xs font-medium text-rose-400 hover:bg-rose-500/10 inline-flex items-center gap-1 transition-colors"
+                            className="min-h-[36px] px-3 rounded-lg text-xs font-medium text-rose-400 hover:bg-rose-500/10 inline-flex items-center gap-1 transition-colors"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                             Close & Refund
@@ -1113,23 +1121,23 @@ export function TasksView() {
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setSelectedTask(null)}
-              className="absolute inset-0 bg-black/70 backdrop-blur-sm"
+              className="absolute inset-0 bg-black/75 backdrop-blur-sm"
             />
             <motion.div
               initial={{ opacity: 0, y: 28 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 28 }}
               transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-              className="relative w-full sm:max-w-lg max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-[#0e131f] border border-[#24314a] p-6 space-y-5 shadow-2xl pb-safe"
+              className="relative w-full sm:max-w-lg max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-[#0f111a] border border-white/15 p-6 space-y-5 shadow-2xl pb-safe"
             >
-              <div className="w-10 h-1 rounded-full bg-[#2b3854] mx-auto sm:hidden -mt-2 mb-1" />
+              <div className="w-10 h-1 rounded-full bg-white/20 mx-auto sm:hidden -mt-2 mb-1" />
 
               <div className="flex items-start justify-between gap-3">
                 <div className="space-y-1 min-w-0">
-                  <p className="text-xs font-medium text-cyan-400">
+                  <p className="text-xs font-medium text-indigo-400">
                     {CATEGORY_LABELS[selectedTask.category]} · +{formatUsdt(selectedTask.reward_usdt)} USDT
                   </p>
-                  <h2 className="text-lg font-semibold text-slate-50 leading-snug">
+                  <h2 className="text-lg font-semibold text-zinc-50 leading-snug">
                     {selectedTask.title}
                   </h2>
                 </div>
@@ -1137,15 +1145,15 @@ export function TasksView() {
                   type="button"
                   onClick={() => setSelectedTask(null)}
                   aria-label="Close"
-                  className="min-h-[40px] min-w-[40px] rounded-lg flex items-center justify-center text-slate-400 hover:bg-[#172136]"
+                  className="min-h-[38px] min-w-[38px] rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
 
-              <div className="p-4 rounded-xl bg-[#090d16] border border-[#1d273b] space-y-2">
-                <p className="text-xs font-medium text-slate-300">Step 1 · Complete the action</p>
-                <p className="text-xs text-slate-400 leading-relaxed">
+              <div className="p-4 rounded-xl bg-[#0b0d14] border border-white/10 space-y-2">
+                <p className="text-xs font-medium text-zinc-300">Step 1 · Complete the action</p>
+                <p className="text-xs text-zinc-400 leading-relaxed">
                   {selectedTask.description ||
                     selectedTask.proof_instructions ||
                     'Open the link below and complete the requested step.'}
@@ -1153,7 +1161,7 @@ export function TasksView() {
                 <button
                   type="button"
                   onClick={() => openExternalUrl(selectedTask.target_url)}
-                  className="min-h-[42px] px-4 mt-1 rounded-xl bg-[#162036] hover:bg-[#1d2944] text-cyan-300 text-xs font-medium inline-flex items-center gap-2 transition-colors"
+                  className="min-h-[40px] px-4 mt-1 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/10 text-indigo-300 text-xs font-medium inline-flex items-center gap-2 transition-colors"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
                   Open Task Link
@@ -1164,11 +1172,11 @@ export function TasksView() {
                 {/* Client-side HTML5 Canvas Screenshot Upload & Compression */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-slate-300">
+                    <span className="text-xs font-medium text-zinc-300">
                       Step 2 · Upload screenshot proof
                     </span>
                     {proofImageSizeKb !== null && (
-                      <span className="text-[11px] font-mono text-emerald-400">
+                      <span className="rounded-full px-2 py-0.5 text-[10px] font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
                         Optimized · {proofImageSizeKb} KB
                       </span>
                     )}
@@ -1185,28 +1193,28 @@ export function TasksView() {
                   />
 
                   {proofImageBase64 ? (
-                    <div className="relative rounded-xl border border-[#263552] bg-[#090d16] p-3 flex items-center gap-3.5">
+                    <div className="relative rounded-xl border border-white/15 bg-[#0b0d14] p-3 flex items-center gap-3.5">
                       <img
                         src={proofImageBase64}
                         alt="Compressed screenshot preview"
-                        className="w-20 h-20 rounded-lg object-cover border border-[#1d273b] shrink-0"
+                        className="w-20 h-20 rounded-lg object-cover border border-white/10 shrink-0"
                       />
                       <div className="min-w-0 flex-1 space-y-1">
-                        <p className="text-xs font-medium text-slate-100">
+                        <p className="text-xs font-medium text-zinc-100">
                           Screenshot attached
                         </p>
-                        <p className="text-[11px] text-slate-400">
+                        <p className="text-[11px] text-zinc-400">
                           Auto-resized for fast upload ({proofImageSizeKb} KB JPEG)
                         </p>
                         <div className="flex items-center gap-2 pt-1">
                           <button
                             type="button"
                             onClick={() => screenshotInputRef.current?.click()}
-                            className="text-xs font-medium text-cyan-400 hover:text-cyan-300"
+                            className="text-xs font-medium text-indigo-400 hover:text-indigo-300"
                           >
                             Replace
                           </button>
-                          <span className="text-slate-600">·</span>
+                          <span className="text-zinc-600">·</span>
                           <button
                             type="button"
                             onClick={() => {
@@ -1225,20 +1233,20 @@ export function TasksView() {
                       type="button"
                       disabled={compressingImage}
                       onClick={() => screenshotInputRef.current?.click()}
-                      className="w-full min-h-[92px] rounded-xl border border-dashed border-[#2b3b5c] hover:border-indigo-400 bg-[#090d16] px-4 py-4 flex flex-col items-center justify-center gap-1.5 text-center transition-colors"
+                      className="w-full min-h-[96px] rounded-xl border border-dashed border-white/20 hover:border-indigo-400 bg-[#0b0d14] px-4 py-4 flex flex-col items-center justify-center gap-1.5 text-center transition-colors"
                     >
                       {compressingImage ? (
                         <>
                           <Loader2 className="w-5 h-5 text-indigo-400 animate-spin" />
-                          <span className="text-xs text-slate-300">Optimizing screenshot…</span>
+                          <span className="text-xs text-zinc-300">Optimizing screenshot…</span>
                         </>
                       ) : (
                         <>
                           <Upload className="w-5 h-5 text-indigo-400" />
-                          <span className="text-xs font-medium text-slate-200">
+                          <span className="text-xs font-medium text-zinc-200">
                             Tap to choose screenshot
                           </span>
-                          <span className="text-[11px] text-slate-500">
+                          <span className="text-[11px] text-zinc-500">
                             Automatically optimized for quick approval
                           </span>
                         </>
@@ -1248,7 +1256,7 @@ export function TasksView() {
                 </div>
 
                 <label className="block space-y-1.5">
-                  <span className="text-xs font-medium text-slate-300">
+                  <span className="text-xs font-medium text-zinc-300">
                     Proof note ({selectedTask.proof_instructions || 'username or note'})
                   </span>
                   <textarea
@@ -1258,12 +1266,12 @@ export function TasksView() {
                     value={proofText}
                     onChange={(e) => setProofText(e.target.value)}
                     placeholder="Add your @username or a short note (optional if screenshot uploaded)"
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#090d16] border border-[#233049] text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-400 resize-none"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#0b0d14] border border-white/10 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-indigo-400 resize-none"
                   />
                 </label>
 
                 <label className="block space-y-1.5">
-                  <span className="text-xs font-medium text-slate-400">
+                  <span className="text-xs font-medium text-zinc-400">
                     Reference link (optional)
                   </span>
                   <input
@@ -1271,14 +1279,14 @@ export function TasksView() {
                     value={proofUrl}
                     onChange={(e) => setProofUrl(e.target.value)}
                     placeholder="https://..."
-                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#090d16] border border-[#233049] text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-400"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#0b0d14] border border-white/10 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-indigo-400"
                   />
                 </label>
 
                 <button
                   type="submit"
                   disabled={submittingProof || compressingImage}
-                  className="w-full min-h-[48px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#052016] text-sm font-semibold active:scale-[0.98] transition-all disabled:opacity-50"
+                  className="w-full min-h-[46px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-sm font-semibold active:scale-[0.98] transition-all disabled:opacity-50 shadow-sm shadow-emerald-500/20"
                 >
                   {submittingProof ? 'Submitting…' : 'Submit Proof'}
                 </button>
@@ -1304,13 +1312,13 @@ export function TasksView() {
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
               transition={{ duration: 0.18 }}
-              className="relative max-w-2xl w-full rounded-2xl bg-[#0e131f] border border-[#263552] p-3 shadow-2xl"
+              className="relative max-w-2xl w-full rounded-2xl bg-[#0f111a] border border-white/15 p-3 shadow-2xl"
             >
               <button
                 type="button"
                 onClick={() => setLightboxImage(null)}
                 aria-label="Close screenshot preview"
-                className="absolute top-3 right-3 z-10 min-h-[38px] min-w-[38px] rounded-full bg-black/70 text-white hover:bg-black flex items-center justify-center"
+                className="absolute top-3 right-3 z-10 min-h-[38px] min-w-[38px] rounded-full bg-black/75 text-white hover:bg-black flex items-center justify-center"
               >
                 <X className="w-4 h-4" />
               </button>

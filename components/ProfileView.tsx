@@ -76,9 +76,9 @@ export function ProfileView() {
   return (
     <div className="space-y-6">
       {/* Profile Identity Header */}
-      <section className="rounded-2xl border border-[#24314a] bg-[#0e131f] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+      <section className="rounded-2xl border border-white/10 bg-white/[0.03] backdrop-blur-sm p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
         <div className="flex items-center gap-4 min-w-0">
-          <div className="w-16 h-16 rounded-2xl overflow-hidden border border-[#2c3b59] bg-[#141c2d] shrink-0">
+          <div className="w-16 h-16 rounded-2xl overflow-hidden border border-white/15 bg-[#0b0d14] shrink-0">
             <img
               src={user?.photo_url || '/images/task-bot-emblem.jpg'}
               alt={user?.first_name || 'Member avatar'}
@@ -87,19 +87,19 @@ export function ProfileView() {
             />
           </div>
           <div className="min-w-0 space-y-1">
-            <h1 className="text-xl sm:text-2xl font-semibold text-slate-50 truncate">
+            <h1 className="text-xl sm:text-2xl font-semibold text-zinc-50 truncate">
               {user?.first_name} {user?.last_name || ''}
             </h1>
-            <p className="text-xs text-slate-400 truncate">
+            <p className="text-xs text-zinc-400 truncate">
               {user?.email
                 ? user.email
                 : user?.username
                 ? `@${user.username}`
                 : 'Member'}
-              <span aria-hidden="true" className="mx-1.5 text-slate-600">
+              <span aria-hidden="true" className="mx-1.5 text-zinc-600">
                 ·
               </span>
-              <span className="font-mono tabular-nums text-cyan-300">
+              <span className="font-mono tabular-nums text-indigo-300">
                 ID {user?.tg_user_id}
               </span>
             </p>
@@ -110,7 +110,7 @@ export function ProfileView() {
           {data?.is_admin && (
             <Link
               href="/admin"
-              className="min-h-[42px] px-4 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-300 text-xs font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+              className="min-h-[40px] px-4 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/30 text-indigo-200 text-xs font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap"
             >
               <ShieldCheck className="w-4 h-4" />
               Admin Console
@@ -121,7 +121,7 @@ export function ProfileView() {
             onClick={() =>
               openExternalUrl(`https://t.me/${data?.config.support_handle || 'TaskBotSupport'}`)
             }
-            className="min-h-[42px] px-4 rounded-xl bg-[#151e30] hover:bg-[#1c2840] border border-[#26344f] text-slate-200 text-xs font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+            className="min-h-[40px] px-4 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 text-zinc-200 text-xs font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap"
           >
             <MessageCircle className="w-4 h-4 text-indigo-400" />
             Support
@@ -134,9 +134,9 @@ export function ProfileView() {
               }
               router.push('/login');
             }}
-            className="min-h-[42px] px-4 rounded-xl bg-[#111827] hover:bg-[#182236] border border-[#24314a] text-slate-300 text-xs font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+            className="min-h-[40px] px-4 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 text-zinc-300 text-xs font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap"
           >
-            <LogOut className="w-4 h-4 text-slate-400" />
+            <LogOut className="w-4 h-4 text-zinc-400" />
             {authProvider === 'google' ? 'Sign Out' : 'Sign In Options'}
           </button>
         </div>
@@ -144,42 +144,42 @@ export function ProfileView() {
 
       {/* Referral Card + Stats Split */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        <section className="lg:col-span-7 rounded-2xl border border-[#1d273b] bg-[#0e131f] p-5 sm:p-6 flex flex-col justify-between gap-4">
+        <section className="lg:col-span-7 rounded-2xl border border-white/10 bg-white/[0.03] backdrop-blur-sm p-5 sm:p-6 flex flex-col justify-between gap-4">
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-semibold text-slate-100">Invite & earn</h2>
-              <span className="font-mono tabular-nums text-xs text-emerald-400">
+              <h2 className="text-base font-semibold text-zinc-100">Invite & earn</h2>
+              <span className="rounded-full px-2.5 py-0.5 font-mono tabular-nums text-[11px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
                 {data?.config.referral_bonus_percent ?? 5}% bonus
               </span>
             </div>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-zinc-400">
               Share your link to earn a percentage of every approved task payout your friends complete.
             </p>
           </div>
 
           <div className="flex items-center gap-2">
-            <code className="flex-1 min-w-0 truncate font-mono text-xs text-slate-200 bg-[#090d16] px-3.5 py-3 rounded-xl border border-[#233049]">
+            <code className="flex-1 min-w-0 truncate font-mono text-xs text-zinc-200 bg-[#0b0d14] px-3.5 py-3 rounded-xl border border-white/10">
               {data?.referral_link || 'Loading invite link…'}
             </code>
             <button
               type="button"
               onClick={() => void copyReferral()}
-              className="min-h-[44px] px-4 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-medium inline-flex items-center gap-1.5 shrink-0 transition-colors"
+              className="min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium inline-flex items-center gap-1.5 shrink-0 transition-colors shadow-sm shadow-indigo-500/25"
             >
               {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
               <span>{copied ? 'Copied' : 'Copy'}</span>
             </button>
           </div>
 
-          <div className="grid grid-cols-2 gap-4 pt-2 border-t border-[#1d273b]">
+          <div className="grid grid-cols-2 gap-4 pt-3 border-t border-white/10">
             <div>
-              <p className="text-xs text-slate-400">Invited members</p>
-              <p className="font-mono tabular-nums text-xl font-semibold text-slate-50 mt-0.5">
+              <p className="text-xs text-zinc-400">Invited members</p>
+              <p className="font-mono tabular-nums text-xl font-semibold text-zinc-50 mt-0.5">
                 {user?.referral_count ?? 0}
               </p>
             </div>
             <div>
-              <p className="text-xs text-slate-400">Referral earnings</p>
+              <p className="text-xs text-zinc-400">Referral earnings</p>
               <p className="font-mono tabular-nums text-xl font-semibold text-emerald-400 mt-0.5">
                 {formatUsdt(user?.referral_earnings ?? 0)} USDT
               </p>
@@ -187,30 +187,30 @@ export function ProfileView() {
           </div>
         </section>
 
-        <section className="lg:col-span-5 rounded-2xl border border-[#1d273b] bg-[#0e131f] p-5 sm:p-6 flex flex-col justify-between gap-4">
-          <h2 className="text-base font-semibold text-slate-100">Task stats</h2>
+        <section className="lg:col-span-5 rounded-2xl border border-white/10 bg-white/[0.03] backdrop-blur-sm p-5 sm:p-6 flex flex-col justify-between gap-4">
+          <h2 className="text-base font-semibold text-zinc-100">Task stats</h2>
           <div className="grid grid-cols-2 gap-x-6 gap-y-5">
-            <div className="border-t border-[#1d273b] pt-3">
-              <p className="text-xs text-slate-400">Completed</p>
-              <p className="font-mono tabular-nums text-2xl font-semibold text-cyan-300 mt-1">
+            <div className="border-t border-white/10 pt-3">
+              <p className="text-xs text-zinc-400">Completed</p>
+              <p className="font-mono tabular-nums text-2xl font-semibold text-violet-300 mt-1">
                 {user?.tasks_completed ?? 0}
               </p>
             </div>
-            <div className="border-t border-[#1d273b] pt-3">
-              <p className="text-xs text-slate-400">Posted</p>
+            <div className="border-t border-white/10 pt-3">
+              <p className="text-xs text-zinc-400">Posted</p>
               <p className="font-mono tabular-nums text-2xl font-semibold text-indigo-300 mt-1">
                 {user?.tasks_posted ?? 0}
               </p>
             </div>
-            <div className="border-t border-[#1d273b] pt-3">
-              <p className="text-xs text-slate-400">Total earned</p>
+            <div className="border-t border-white/10 pt-3">
+              <p className="text-xs text-zinc-400">Total earned</p>
               <p className="font-mono tabular-nums text-xl font-semibold text-emerald-400 mt-1">
                 {formatUsdt(user?.total_earned ?? 0)}
               </p>
             </div>
-            <div className="border-t border-[#1d273b] pt-3">
-              <p className="text-xs text-slate-400">Balance</p>
-              <p className="font-mono tabular-nums text-xl font-semibold text-slate-100 mt-1">
+            <div className="border-t border-white/10 pt-3">
+              <p className="text-xs text-zinc-400">Balance</p>
+              <p className="font-mono tabular-nums text-xl font-semibold text-zinc-100 mt-1">
                 {formatUsdt(user?.wallet_balance ?? 0)}
               </p>
             </div>
@@ -219,9 +219,9 @@ export function ProfileView() {
       </div>
 
       {/* History Tabs */}
-      <section className="rounded-2xl border border-[#1d273b] bg-[#0e131f] overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#1d273b] flex items-center justify-between gap-4 flex-wrap">
-          <div className="flex items-center gap-1 p-1 rounded-lg bg-[#090d16] border border-[#1d273b]">
+      <section className="rounded-2xl border border-white/10 bg-white/[0.03] backdrop-blur-sm overflow-hidden">
+        <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between gap-4 flex-wrap">
+          <div className="flex items-center gap-1 p-1 rounded-lg bg-[#0b0d14] border border-white/10">
             {(
               [
                 { id: 'withdrawals', label: 'Withdrawals' },
@@ -233,10 +233,10 @@ export function ProfileView() {
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`min-h-[36px] px-3.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+                className={`min-h-[34px] px-3.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
                   tab === item.id
-                    ? 'bg-[#172136] text-slate-100'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'bg-white/[0.1] text-zinc-100'
+                    : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
                 {item.label}
@@ -246,8 +246,10 @@ export function ProfileView() {
 
           <button
             type="button"
-            onClick={() => openExternalUrl(`https://t.me/${data?.config.support_handle || 'TaskBotSupport'}`)}
-            className="text-xs font-medium text-cyan-400 hover:text-cyan-300 inline-flex items-center gap-1"
+            onClick={() =>
+              openExternalUrl(`https://t.me/${data?.config.support_handle || 'TaskBotSupport'}`)
+            }
+            className="text-xs font-medium text-indigo-400 hover:text-indigo-300 inline-flex items-center gap-1 transition-colors"
           >
             <span>Help & Support</span>
             <ExternalLink className="w-3.5 h-3.5" />
@@ -256,23 +258,26 @@ export function ProfileView() {
 
         {loading ? (
           <div className="p-6 space-y-3 animate-pulse">
-            <div className="h-12 rounded-lg bg-[#141c2d]" />
-            <div className="h-12 rounded-lg bg-[#141c2d]" />
+            <div className="h-12 rounded-xl bg-white/[0.04]" />
+            <div className="h-12 rounded-xl bg-white/[0.04]" />
           </div>
         ) : tab === 'withdrawals' ? (
           (data?.withdrawals.length ?? 0) === 0 ? (
-            <p className="p-8 text-center text-sm text-slate-400">No withdrawal requests yet.</p>
+            <p className="p-8 text-center text-sm text-zinc-400">No withdrawal requests yet.</p>
           ) : (
-            <div className="divide-y divide-[#1a2335]">
+            <div className="divide-y divide-white/[0.06]">
               {data!.withdrawals.map((w) => (
-                <div key={w.id} className="px-5 py-4 flex items-center justify-between gap-4">
+                <div
+                  key={w.id}
+                  className="px-5 py-4 flex items-center justify-between gap-4 hover:bg-white/[0.025] transition-colors"
+                >
                   <div className="min-w-0">
-                    <p className="text-sm font-medium text-slate-100 font-mono tabular-nums">
+                    <p className="text-sm font-medium text-zinc-100 font-mono tabular-nums">
                       {formatUsdt(w.net_amount_usdt)} USDT
                     </p>
-                    <p className="text-xs text-slate-400 mt-0.5 truncate">
+                    <p className="text-xs text-zinc-400 mt-0.5 truncate">
                       {shortAddress(w.bep20_address)}
-                      <span aria-hidden="true" className="mx-1.5 text-slate-600">
+                      <span aria-hidden="true" className="mx-1.5 text-zinc-600">
                         ·
                       </span>
                       {formatRelativeDate(w.created_at)}
@@ -286,16 +291,19 @@ export function ProfileView() {
           )
         ) : tab === 'submissions' ? (
           (data?.submissions.length ?? 0) === 0 ? (
-            <p className="p-8 text-center text-sm text-slate-400">No completed task proofs yet.</p>
+            <p className="p-8 text-center text-sm text-zinc-400">No completed task proofs yet.</p>
           ) : (
-            <div className="divide-y divide-[#1a2335]">
+            <div className="divide-y divide-white/[0.06]">
               {data!.submissions.map((s) => (
-                <div key={s.id} className="px-5 py-4 flex items-center justify-between gap-4">
+                <div
+                  key={s.id}
+                  className="px-5 py-4 flex items-center justify-between gap-4 hover:bg-white/[0.025] transition-colors"
+                >
                   <div className="min-w-0">
-                    <p className="text-sm font-medium text-slate-100 truncate">{s.task_title}</p>
-                    <p className="text-xs text-slate-400 mt-0.5 truncate">
+                    <p className="text-sm font-medium text-zinc-100 truncate">{s.task_title}</p>
+                    <p className="text-xs text-zinc-400 mt-0.5 truncate">
                       +{formatUsdt(s.reward_usdt)} USDT
-                      <span aria-hidden="true" className="mx-1.5 text-slate-600">
+                      <span aria-hidden="true" className="mx-1.5 text-zinc-600">
                         ·
                       </span>
                       {formatRelativeDate(s.created_at)}
@@ -308,20 +316,23 @@ export function ProfileView() {
           )
         ) : (data?.referrals.length ?? 0) === 0 ? (
           <div className="p-8 text-center space-y-2">
-            <Users className="w-6 h-6 text-slate-500 mx-auto" />
-            <p className="text-sm text-slate-400">No referrals yet. Share your link to start earning.</p>
+            <Users className="w-6 h-6 text-zinc-500 mx-auto" />
+            <p className="text-sm text-zinc-400">No referrals yet. Share your link to start earning.</p>
           </div>
         ) : (
-          <div className="divide-y divide-[#1a2335]">
+          <div className="divide-y divide-white/[0.06]">
             {data!.referrals.map((r) => (
-              <div key={r.tg_user_id} className="px-5 py-4 flex items-center justify-between gap-4">
+              <div
+                key={r.tg_user_id}
+                className="px-5 py-4 flex items-center justify-between gap-4 hover:bg-white/[0.025] transition-colors"
+              >
                 <div className="min-w-0">
-                  <p className="text-sm font-medium text-slate-100 truncate">
+                  <p className="text-sm font-medium text-zinc-100 truncate">
                     {r.first_name} {r.last_name || ''}
                   </p>
-                  <p className="text-xs text-slate-400 mt-0.5">
+                  <p className="text-xs text-zinc-400 mt-0.5">
                     {r.username ? `@${r.username}` : `ID ${r.tg_user_id}`}
-                    <span aria-hidden="true" className="mx-1.5 text-slate-600">
+                    <span aria-hidden="true" className="mx-1.5 text-zinc-600">
                       ·
                     </span>
                     {r.tasks_completed} tasks completed
