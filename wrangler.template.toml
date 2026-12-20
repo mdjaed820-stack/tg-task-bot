@@ -1,58 +1,16 @@
-# Task Bot — Cloudflare Workers + D1 Configuration Template
-# Copy to wrangler.toml and replace the placeholders below.
-# Zero custom domain or nameserver changes required on *.workers.dev free tier!
-
-name = "task-bot"
+name = "__WORKER_NAME__"
 main = "worker/index.ts"
 compatibility_date = "2025-05-01"
 compatibility_flags = ["nodejs_compat"]
+routes = [{ pattern = "__CUSTOM_DOMAIN__/*", zone_name = "__CUSTOM_DOMAIN__" }]
 
-# Free *.workers.dev subdomain mode (enabled by default)
-workers_dev = true
-
-# Optional: Uncomment below ONLY if you later attach a custom domain
-# routes = [
-#   { pattern = "tasks.example.com", custom_domain = true }
-# ]
-
-# Static assets served from Next.js static export / OpenNext build
-[assets]
-directory = ".open-next/assets"
-binding = "ASSETS"
-
-# Cloudflare D1 Database Binding
-# Create with: npx wrangler d1 create task-bot-db
-# Migrate with: npx wrangler d1 migrations apply task-bot-db --remote
 [[d1_databases]]
 binding = "DB"
-database_name = "task-bot-db"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_name = "__D1_NAME__"
+database_id = "__D1_ID__"
 migrations_dir = "migrations"
 
-# Public runtime variables (non-secret)
 [vars]
-NEXT_PUBLIC_TELEGRAM_BOT_USERNAME = "TaskBotApp"
-SUPPORT_TG_HANDLE = "TaskBotSupport"
-ADMIN_TG_IDS = "123456789"
-PAYMENT_GATEWAY_URL = "https://takapay.example.com"
-DEV_PREVIEW_AUTH = "false"
-APP_VERSION = "1.0.0"
-PACKAGE_SLUG = "task-bot"
-MASTER_PANEL_URL = "https://panel.example.com"
-R2_MEDIA_PREFIX = "branding"
-
-# Optional Cloudflare R2 bucket for uploaded Site Logo & Favicon
-# [[r2_buckets]]
-# binding = "MEDIA_BUCKET"
-# bucket_name = "task-bot-media"
-
-# Secrets — ALWAYS set via `wrangler secret put <KEY>`, never commit plaintext values:
-# npx wrangler secret put BOT_TOKEN
-# npx wrangler secret put ADMIN_PASSWORD
-# npx wrangler secret put PAYMENT_GATEWAY_API_KEY
-# npx wrangler secret put BEP20_DEPOSIT_ADDRESS
-# npx wrangler secret put DEPLOYMENT_UPDATE_TOKEN
-# npx wrangler secret put SETTINGS_ENCRYPTION_KEY
-# npx wrangler secret put GOOGLE_CLIENT_SECRET
-
-
+DEPLOYMENT_ID = "__DEPLOYMENT_ID__"
+R2_MEDIA_PREFIX = "__R2_PREFIX__"
+MASTER_R2_BUCKET = "zxstudio-assets"

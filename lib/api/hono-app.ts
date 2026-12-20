@@ -737,7 +737,17 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
       return c.json({ error: 'Unauthorized webhook caller.' }, 401);
     }
 
-    const body = await c.req.json().catch(() => null);
+    const body = (await c.req.json().catch(() => null)) as {
+      payment_id?: string | number;
+      id?: string | number;
+      status?: string;
+      tx_hash?: string | null;
+      data?: {
+        payment_id?: string | number;
+        status?: string;
+        tx_hash?: string | null;
+      };
+    } | null;
     const paymentId = body?.payment_id || body?.id || body?.data?.payment_id;
     const status = String(body?.status || body?.data?.status || '').toLowerCase();
     const txHash = body?.tx_hash || body?.data?.tx_hash || null;
@@ -1733,7 +1743,7 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
     if (!isValidTgId(tgId) && !/^g_[a-zA-Z0-9]{4,32}$/.test(tgId)) {
       return c.json({ error: 'Invalid user ID.' }, 400);
     }
-    const body = await c.req.json().catch(() => ({}));
+    const body = (await c.req.json().catch(() => ({}))) as { banned?: boolean };
     const banned = Boolean(body?.banned);
     const updated = await c.get('repo').setUserBan(tgId, banned);
     if (!updated) return c.json({ error: 'User not found.' }, 404);
@@ -1748,7 +1758,7 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
   app.post('/admin/deposits/:id/confirm', async (c) => {
     const id = Number(c.req.param('id'));
     if (!Number.isInteger(id) || id <= 0) return c.json({ error: 'Invalid deposit ID.' }, 400);
-    const body = await c.req.json().catch(() => ({}));
+    const body = (await c.req.json().catch(() => ({}))) as { tx_hash?: string };
     const txHash = typeof body?.tx_hash === 'string' && body.tx_hash.trim() ? body.tx_hash.trim() : null;
     if (txHash && !isValidBep20TxHash(txHash)) {
       return c.json({ error: 'Invalid BEP20 transaction hash.' }, 400);

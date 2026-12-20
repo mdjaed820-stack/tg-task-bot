@@ -1,0 +1,246 @@
+name: Provision Cloudflare Worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      deployment_id:
+        description: "Deployment ID issued by Auto Web Delivery Master Control Panel"
+        required: true
+        type: string
+      job_token:
+        description: "Short-lived deployment job token"
+        required: true
+        type: string
+      callback_url:
+        description: "Master Control Panel callback base URL"
+        required: true
+        type: string
+        default: "https://zxstudio.mdjaed820.workers.dev"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: provision-${{ inputs.deployment_id }}
+  cancel-in-progress: false
+
+jobs:
+  provision:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Step 1 — Fetch & Mask deploy context
+        id: context
+        env:
+          DEPLOYMENT_ID_INPUT: ${{ inputs.deployment_id }}
+          JOB_TOKEN_INPUT: ${{ inputs.job_token }}
+          CALLBACK_URL_INPUT: ${{ inputs.callback_url }}
+        run: |
+          set -euo pipefail
+          CALLBACK_BASE="${CALLBACK_URL_INPUT%/}"
+          ERROR_FILE="/tmp/deploy_error.txt"
+          rm -f "$ERROR_FILE"
+
+          PAYLOAD="$(jq -n \
+            --arg deployment_id "$DEPLOYMENT_ID_INPUT" \
+            --arg job_token "$JOB_TOKEN_INPUT" \
+            '{deployment_id: $deployment_id, job_token: $job_token}')"
+
+          HTTP_CODE="$(curl -sS -o /tmp/deploy_context.json -w "%{http_code}" \
+            -X POST "${CALLBACK_BASE}/api/internal/deploy-context" \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer ${JOB_TOKEN_INPUT}" \
+            -d "$PAYLOAD")" || {
+              echo "Failed to reach deploy-context endpoint." > "$ERROR_FILE"
+              exit 1
+            }
+
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            echo "deploy-context request failed with HTTP ${HTTP_CODE}." > "$ERROR_FILE"
+            exit 1
+          fi
+
+          CF_API_TOKEN="$(jq -r '.cf_api_token // .data.cf_api_token // empty' /tmp/deploy_context.json)"
+          CF_ACCOUNT_ID="$(jq -r '.cf_account_id // .data.cf_account_id // empty' /tmp/deploy_context.json)"
+          ADMIN_SETUP_TOKEN="$(jq -r '.admin_setup_token // .data.admin_setup_token // empty' /tmp/deploy_context.json)"
+          WORKER_NAME="$(jq -r '.worker_name // .data.worker_name // empty' /tmp/deploy_context.json)"
+          CUSTOM_DOMAIN="$(jq -r '.custom_domain // .data.custom_domain // empty' /tmp/deploy_context.json)"
+          D1_NAME="$(jq -r '.d1_database_name // .d1_name // .data.d1_database_name // .data.d1_name // empty' /tmp/deploy_context.json)"
+          D1_DATABASE_ID="$(jq -r '.d1_database_id // .d1_id // .data.d1_database_id // .data.d1_id // empty' /tmp/deploy_context.json)"
+          R2_PREFIX="$(jq -r '.r2_prefix // .r2_media_prefix // .data.r2_prefix // .data.r2_media_prefix // empty' /tmp/deploy_context.json)"
+          rm -f /tmp/deploy_context.json
+
+          if [ -z "$CF_API_TOKEN" ] || [ -z "$CF_ACCOUNT_ID" ]; then
+            echo "deploy-context response missing Cloudflare credentials." > "$ERROR_FILE"
+            exit 1
+          fi
+
+          # Mask sensitive credentials BEFORE exporting to GITHUB_ENV
+          echo "::add-mask::${CF_API_TOKEN}"
+          echo "::add-mask::${CF_ACCOUNT_ID}"
+          if [ -n "$ADMIN_SETUP_TOKEN" ]; then
+            echo "::add-mask::${ADMIN_SETUP_TOKEN}"
+          fi
+          echo "::add-mask::${JOB_TOKEN_INPUT}"
+
+          if [ -z "$WORKER_NAME" ] || [ -z "$CUSTOM_DOMAIN" ] || [ -z "$D1_NAME" ]; then
+            echo "deploy-context response missing worker_name, custom_domain, or d1_database_name." > "$ERROR_FILE"
+            exit 1
+          fi
+
+          if [ -z "$R2_PREFIX" ]; then
+            R2_PREFIX="deployments/${DEPLOYMENT_ID_INPUT}"
+          fi
+
+          {
+            echo "CLOUDFLARE_API_TOKEN=${CF_API_TOKEN}"
+            echo "CLOUDFLARE_ACCOUNT_ID=${CF_ACCOUNT_ID}"
+            echo "ADMIN_SETUP_TOKEN=${ADMIN_SETUP_TOKEN}"
+            echo "DEPLOYMENT_ID=${DEPLOYMENT_ID_INPUT}"
+            echo "WORKER_NAME=${WORKER_NAME}"
+            echo "CUSTOM_DOMAIN=${CUSTOM_DOMAIN}"
+            echo "D1_NAME=${D1_NAME}"
+            echo "D1_DATABASE_ID=${D1_DATABASE_ID}"
+            echo "R2_PREFIX=${R2_PREFIX}"
+            echo "DEPLOY_STATUS=failed"
+          } >> "$GITHUB_ENV"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Step 2 — Install dependencies and build
+        id: build
+        run: |
+          set -euo pipefail
+          ERROR_FILE="/tmp/deploy_error.txt"
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund || {
+              echo "Dependency installation (npm ci) failed." > "$ERROR_FILE"
+              exit 1
+            }
+          else
+            npm install --no-audit --no-fund || {
+              echo "Dependency installation (npm install) failed." > "$ERROR_FILE"
+              exit 1
+            }
+          fi
+
+          npm run build || {
+            echo "Project build (npm run build) failed." > "$ERROR_FILE"
+            exit 1
+          }
+
+      - name: Step 3 — Provision client D1 database, render wrangler.toml, and apply migrations
+        id: d1
+        run: |
+          set -euo pipefail
+          ERROR_FILE="/tmp/deploy_error.txt"
+
+          if [ -z "${D1_DATABASE_ID:-}" ]; then
+            CREATE_OUT="$(npx wrangler d1 create "${D1_NAME}" 2>&1)" || {
+              # If the database already exists on the account, look up its UUID
+              LOOKUP_ID="$(npx wrangler d1 list --json 2>/dev/null | jq -r --arg name "${D1_NAME}" '.[] | select(.name == $name) | .uuid // empty' | head -n 1 || true)"
+              if [ -n "$LOOKUP_ID" ]; then
+                CREATE_OUT="database_id = \"${LOOKUP_ID}\""
+              else
+                echo "Failed to create or locate D1 database ${D1_NAME}." > "$ERROR_FILE"
+                exit 1
+              fi
+            }
+
+            PARSED_ID="$(printf '%s\n' "$CREATE_OUT" | grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | head -n 1 || true)"
+            if [ -z "$PARSED_ID" ]; then
+              echo "Could not parse D1 database UUID for ${D1_NAME}." > "$ERROR_FILE"
+              exit 1
+            fi
+
+            D1_DATABASE_ID="$PARSED_ID"
+            echo "D1_DATABASE_ID=${D1_DATABASE_ID}" >> "$GITHUB_ENV"
+          fi
+
+          # Render wrangler.template.toml -> wrangler.toml using exact placeholder substitution
+          node -e '
+            const fs = require("fs");
+            const tpl = fs.readFileSync("wrangler.template.toml", "utf8");
+            const rendered = tpl
+              .replaceAll("__WORKER_NAME__", process.env.WORKER_NAME)
+              .replaceAll("__CUSTOM_DOMAIN__", process.env.CUSTOM_DOMAIN)
+              .replaceAll("__D1_NAME__", process.env.D1_NAME)
+              .replaceAll("__D1_ID__", process.env.D1_DATABASE_ID)
+              .replaceAll("__DEPLOYMENT_ID__", process.env.DEPLOYMENT_ID)
+              .replaceAll("__R2_PREFIX__", process.env.R2_PREFIX);
+            const leftover = rendered.match(/__[A-Z0-9_]+__/g);
+            if (leftover) {
+              console.error("Unresolved placeholders:", leftover);
+              process.exit(1);
+            }
+            fs.writeFileSync("wrangler.toml", rendered, "utf8");
+          ' || {
+            echo "Failed to render wrangler.toml from wrangler.template.toml." > "$ERROR_FILE"
+            exit 1
+          }
+
+          npx wrangler d1 migrations apply "${D1_NAME}" --remote || {
+            echo "Failed to apply D1 migrations from migrations/ to ${D1_NAME}." > "$ERROR_FILE"
+            exit 1
+          }
+
+      - name: Step 4 — Deploy Worker
+        id: deploy
+        run: |
+          set -euo pipefail
+          ERROR_FILE="/tmp/deploy_error.txt"
+
+          npx wrangler deploy || {
+            echo "Wrangler deploy failed for worker ${WORKER_NAME}." > "$ERROR_FILE"
+            exit 1
+          }
+
+          echo "DEPLOY_STATUS=live" >> "$GITHUB_ENV"
+
+      - name: Step 5 — Report completion callback
+        if: always()
+        env:
+          DEPLOYMENT_ID_INPUT: ${{ inputs.deployment_id }}
+          JOB_TOKEN_INPUT: ${{ inputs.job_token }}
+          CALLBACK_URL_INPUT: ${{ inputs.callback_url }}
+        run: |
+          set -euo pipefail
+          CALLBACK_BASE="${CALLBACK_URL_INPUT%/}"
+          STATUS="${DEPLOY_STATUS:-failed}"
+          ERROR_MSG=""
+
+          if [ "$STATUS" != "live" ]; then
+            if [ -f /tmp/deploy_error.txt ]; then
+              ERROR_MSG="$(head -c 500 /tmp/deploy_error.txt)"
+            else
+              ERROR_MSG="Provisioning workflow failed before completion."
+            fi
+          fi
+
+          BODY="$(jq -n \
+            --arg deployment_id "$DEPLOYMENT_ID_INPUT" \
+            --arg job_token "$JOB_TOKEN_INPUT" \
+            --arg status "$STATUS" \
+            --arg d1_database_id "${D1_DATABASE_ID:-}" \
+            --arg worker_name "${WORKER_NAME:-}" \
+            --arg error "$ERROR_MSG" \
+            '{
+              deployment_id: $deployment_id,
+              job_token: $job_token,
+              status: $status,
+              d1_database_id: $d1_database_id,
+              worker_name: $worker_name,
+              error: (if $error == "" then null else $error end)
+            }')"
+
+          curl -sS --fail-with-body -X POST "${CALLBACK_BASE}/api/internal/deploy-complete" \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer ${JOB_TOKEN_INPUT}" \
+            -d "$BODY" > /dev/null

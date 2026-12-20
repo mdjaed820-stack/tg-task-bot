@@ -13,7 +13,8 @@ export function getRepository(env: TaskBotEnv): TaskBotRepository {
 }
 
 export function getRuntimeEnv(workerEnv?: Partial<TaskBotEnv>): TaskBotEnv {
-  const proc = typeof process !== 'undefined' ? process.env : {};
+  const proc: Record<string, string | undefined> =
+    typeof process !== 'undefined' ? (process.env as Record<string, string | undefined>) : {};
   return {
     DB: workerEnv?.DB,
     MEDIA_BUCKET: workerEnv?.MEDIA_BUCKET,
