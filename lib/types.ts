@@ -42,6 +42,7 @@ export interface UserRecord {
   email?: string | null;
   google_id?: string | null;
   auth_provider?: 'telegram' | 'google' | string;
+  role?: 'user' | 'admin' | string;
   last_seen_at: string;
   created_at: string;
   updated_at: string;
@@ -171,13 +172,17 @@ export interface AppConfigPublic {
   google_login_enabled: boolean;
   google_configured: boolean;
   bot_webhook_connected?: boolean;
+  bot_configured?: boolean;
+  admin_claimed?: boolean;
 }
 
 export interface AuthSessionResponse {
   user: UserRecord;
   is_admin: boolean;
   is_preview: boolean;
-  auth_provider?: 'telegram' | 'google' | 'preview';
+  auth_provider?: 'telegram' | 'google';
+  admin_claimed?: boolean;
+  bot_configured?: boolean;
   config: AppConfigPublic;
 }
 

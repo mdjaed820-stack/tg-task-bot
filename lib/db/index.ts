@@ -6,7 +6,7 @@ export function getRepository(env: TaskBotEnv): TaskBotRepository {
   if (env.DB) {
     return new D1TaskBotRepository(env.DB);
   }
-  if (env.NODE_ENV === 'production' && env.DEV_PREVIEW_AUTH !== 'true') {
+  if (env.NODE_ENV === 'production') {
     throw new Error('D1 database binding (DB) is required in production.');
   }
   return new MemoryTaskBotRepository();
@@ -21,6 +21,7 @@ export function getRuntimeEnv(workerEnv?: Partial<TaskBotEnv>): TaskBotEnv {
     R2_MEDIA_PREFIX: workerEnv?.R2_MEDIA_PREFIX ?? proc.R2_MEDIA_PREFIX,
     R2_PUBLIC_BASE_URL: workerEnv?.R2_PUBLIC_BASE_URL ?? proc.R2_PUBLIC_BASE_URL,
     APP_URL: workerEnv?.APP_URL ?? proc.APP_URL,
+    TELEGRAM_BOT_TOKEN: workerEnv?.TELEGRAM_BOT_TOKEN ?? proc.TELEGRAM_BOT_TOKEN,
     BOT_TOKEN: workerEnv?.BOT_TOKEN ?? proc.BOT_TOKEN,
     ADMIN_TG_IDS: workerEnv?.ADMIN_TG_IDS ?? proc.ADMIN_TG_IDS,
     ADMIN_PASSWORD: workerEnv?.ADMIN_PASSWORD ?? proc.ADMIN_PASSWORD,
@@ -30,7 +31,6 @@ export function getRuntimeEnv(workerEnv?: Partial<TaskBotEnv>): TaskBotEnv {
     NEXT_PUBLIC_TELEGRAM_BOT_USERNAME:
       workerEnv?.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME ?? proc.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME,
     SUPPORT_TG_HANDLE: workerEnv?.SUPPORT_TG_HANDLE ?? proc.SUPPORT_TG_HANDLE,
-    DEV_PREVIEW_AUTH: workerEnv?.DEV_PREVIEW_AUTH ?? proc.DEV_PREVIEW_AUTH,
     NODE_ENV: workerEnv?.NODE_ENV ?? proc.NODE_ENV,
     APP_VERSION: workerEnv?.APP_VERSION ?? proc.APP_VERSION ?? '1.0.0',
     PACKAGE_SLUG: workerEnv?.PACKAGE_SLUG ?? proc.PACKAGE_SLUG,

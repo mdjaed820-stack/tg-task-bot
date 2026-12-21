@@ -101,6 +101,8 @@ interface AdminAuthStatus {
   admin_id: string | null;
   passcode_configured: boolean;
   can_telegram_unlock: boolean;
+  admin_claimed?: boolean;
+  bot_configured?: boolean;
 }
 
 interface TaskFormState {
@@ -135,7 +137,7 @@ const INPUT_CLASS =
   'w-full min-h-[42px] px-3.5 rounded-xl bg-[#0b0d14] border border-white/10 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-indigo-400 transition-colors';
 
 export function AdminView() {
-  const { notify, refreshSession } = useTelegramSession();
+  const { notify, refreshSession, claimAdmin, claimingAdmin } = useTelegramSession();
 
   // Strict HttpOnly Admin Session Cookie state
   const [adminAuth, setAdminAuth] = useState<AdminAuthStatus | null>(null);
@@ -238,6 +240,8 @@ export function AdminView() {
         admin_id: null,
         passcode_configured: true,
         can_telegram_unlock: false,
+        admin_claimed: true,
+        bot_configured: true,
       });
     } finally {
       setCheckingAuth(false);
@@ -388,6 +392,16 @@ export function AdminView() {
       notify(err instanceof Error ? err.message : 'Telegram admin unlock failed.', 'error');
     } finally {
       setSigningIn(false);
+    }
+  }
+
+  async function handleFirstRunClaimAdmin() {
+    const ok = await claimAdmin();
+    if (ok) {
+      setTab('bot');
+      await checkAdminSession();
+    } else {
+      await checkAdminSession();
     }
   }
 
@@ -775,37 +789,71 @@ export function AdminView() {
 
   // Strict Admin Cookie Auth Gate
   if (!isAuthenticated) {
+    const showClaimSetup = adminAuth?.admin_claimed === false;
     return (
-      <motion.div
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
-        className="relative max-w-md mx-auto mt-10 sm:mt-16"
-      >
-        <div
-          aria-hidden="true"
-          className="absolute -inset-6 rounded-[32px] bg-gradient-to-br from-indigo-500/15 via-violet-500/10 to-transparent blur-2xl pointer-events-none"
-        />
-        <div className="relative rounded-2xl bg-[#0f111a]/90 backdrop-blur-xl border border-white/10 p-6 sm:p-8 space-y-6 shadow-2xl">
+      <div className="relative max-w-md mx-auto mt-10 sm:mt-16">
+        <div className="relative rounded-2xl bg-[#0f111a] border border-white/10 p-6 sm:p-8 space-y-6">
           <div className="text-center space-y-2">
-            <div className="w-12 h-12 rounded-2xl bg-indigo-500/15 border border-indigo-400/30 flex items-center justify-center mx-auto">
-              <Lock className="w-5 h-5 text-indigo-400" />
+            <div
+              className={`w-12 h-12 rounded-2xl flex items-center justify-center mx-auto border ${
+                showClaimSetup
+                  ? 'bg-emerald-500/15 border-emerald-400/30'
+                  : 'bg-indigo-500/15 border-indigo-400/30'
+              }`}
+            >
+              {showClaimSetup ? (
+                <ShieldCheck className="w-5 h-5 text-emerald-400" />
+              ) : (
+                <Lock className="w-5 h-5 text-indigo-400" />
+              )}
             </div>
             <h1 className="text-xl font-semibold tracking-tight text-zinc-50">
-              Admin Console Sign-In
+              {showClaimSetup ? 'Claim Admin Access' : 'Admin Console Sign-In'}
             </h1>
             <p className="text-xs text-zinc-400 leading-relaxed">
-              Protected administrator workspace. Sign in to manage your Telegram bot, tasks, screenshot approvals, and payouts.
+              {showClaimSetup
+                ? 'First-time setup: claim ownership to unlock Admin Console, open Bot Settings, paste your Telegram Bot Token, and connect your webhook.'
+                : 'Protected administrator workspace. Sign in to manage your Telegram bot, tasks, screenshot approvals, and payouts.'}
             </p>
           </div>
 
-          {adminAuth?.can_telegram_unlock && (
+          {showClaimSetup && (
+            <div className="space-y-3">
+              <button
+                type="button"
+                disabled={claimingAdmin}
+                onClick={() => void handleFirstRunClaimAdmin()}
+                className="w-full min-h-[46px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-zinc-950 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+              >
+                {claimingAdmin ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <ShieldCheck className="w-4 h-4" />
+                )}
+                <span>{claimingAdmin ? 'Claiming Admin…' : 'Claim Admin'}</span>
+              </button>
+
+              <p className="text-[11px] text-zinc-500 text-center">
+                One-time button · Permanently locks and hides after ownership is claimed.
+              </p>
+
+              <div className="relative flex items-center justify-center pt-1">
+                <span className="h-px w-full bg-white/10" />
+                <span className="px-3 text-[11px] uppercase tracking-wider text-zinc-500 bg-[#0f111a] shrink-0">
+                  or passcode
+                </span>
+                <span className="h-px w-full bg-white/10" />
+              </div>
+            </div>
+          )}
+
+          {!showClaimSetup && adminAuth?.can_telegram_unlock && (
             <div className="space-y-3">
               <button
                 type="button"
                 disabled={signingIn}
                 onClick={() => void handleAdminTelegramUnlock()}
-                className="w-full min-h-[46px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-zinc-950 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors shadow-sm shadow-emerald-500/20"
+                className="w-full min-h-[46px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-zinc-950 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
               >
                 {signingIn ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -863,7 +911,7 @@ export function AdminView() {
             </Link>
           </div>
         </div>
-      </motion.div>
+      </div>
     );
   }
 
@@ -975,7 +1023,7 @@ export function AdminView() {
       {/* Dedicated SaaS Admin Sidebar (Desktop) */}
       <aside
         aria-label="Admin Navigation"
-        className="hidden lg:flex lg:flex-col w-60 shrink-0 lg:sticky lg:top-20 rounded-2xl bg-white/[0.03] border border-white/10 p-4 space-y-5 backdrop-blur-sm"
+        className="hidden lg:flex lg:flex-col w-60 shrink-0 lg:sticky lg:top-20 rounded-2xl bg-[#0f111a] border border-white/10 p-4 space-y-5"
       >
         <div className="px-2 space-y-0.5">
           <div className="flex items-center gap-2">
@@ -2552,7 +2600,7 @@ export function AdminView() {
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setTaskEditorOpen(false)}
-              className="absolute inset-0 bg-black/75 backdrop-blur-sm"
+              className="absolute inset-0 bg-black/80"
             />
             <motion.form
               initial={{ opacity: 0, scale: 0.96, y: 12 }}
@@ -2825,7 +2873,7 @@ export function AdminView() {
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setAdjustTarget(null)}
-              className="absolute inset-0 bg-black/75 backdrop-blur-sm"
+              className="absolute inset-0 bg-black/80"
             />
             <motion.form
               initial={{ opacity: 0, scale: 0.96, y: 12 }}
@@ -2910,7 +2958,7 @@ export function AdminView() {
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setLightboxImage(null)}
-              className="absolute inset-0 bg-black/85 backdrop-blur-sm"
+              className="absolute inset-0 bg-black/90"
             />
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}

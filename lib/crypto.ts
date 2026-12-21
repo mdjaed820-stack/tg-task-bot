@@ -12,6 +12,7 @@ function getMasterSecret(env: TaskBotEnv): string {
   const configured =
     env.SETTINGS_ENCRYPTION_KEY?.trim() ||
     env.SESSION_SECRET?.trim() ||
+    env.TELEGRAM_BOT_TOKEN?.trim() ||
     env.BOT_TOKEN?.trim() ||
     env.DEPLOYMENT_UPDATE_TOKEN?.trim();
 

@@ -2,7 +2,7 @@
 
 import React from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { useRouter, usePathname } from 'next/navigation';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Home,
@@ -31,20 +31,41 @@ const NAV_ITEMS = [
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const { user, config, isAdmin, loading, authError, refreshSession, toasts, dismissToast } =
-    useTelegramSession();
+  const router = useRouter();
+  const {
+    user,
+    config,
+    isAdmin,
+    adminClaimed,
+    botConfigured,
+    claimingAdmin,
+    claimAdmin,
+    loading,
+    authError,
+    refreshSession,
+    toasts,
+    dismissToast,
+  } = useTelegramSession();
 
   const isAuthPage = pathname === '/login' || pathname === '/signup';
   const isAdminPage = pathname.startsWith('/admin');
+  const isPublicBrowsePage = pathname === '/' || pathname.startsWith('/tasks');
   const isRouteActive = (href: string) =>
     href === '/' ? pathname === '/' : pathname.startsWith(href);
 
   const siteName = config?.site_name?.trim() || 'Task Bot';
 
+  const handleClaimAdminClick = async () => {
+    const ok = await claimAdmin();
+    if (ok) {
+      router.push('/admin');
+    }
+  };
+
   return (
     <div className="min-h-screen bg-[#09090b] text-zinc-100 flex flex-col">
       {/* Compact single-row top bar */}
-      <header className="sticky top-0 z-30 h-14 bg-[#09090b]/80 backdrop-blur-xl border-b border-white/10">
+      <header className="sticky top-0 z-30 h-14 bg-[#09090b]/95 border-b border-white/10">
         <div className="max-w-[1440px] mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-6">
           {/* Brand mark with dynamic uploaded logo & site name */}
           <Link href="/" className="whitespace-nowrap shrink-0">
@@ -88,6 +109,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
           {/* Right action zone */}
           <div className="flex items-center gap-2 shrink-0">
+            {config && !adminClaimed && !isAdminPage && (
+              <button
+                type="button"
+                disabled={claimingAdmin}
+                onClick={() => void handleClaimAdminClick()}
+                className="min-h-[36px] px-3.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-zinc-950 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>{claimingAdmin ? 'Claiming…' : 'Claim Admin'}</span>
+              </button>
+            )}
             {isAdmin && (
               <Link
                 href="/admin"
@@ -115,7 +147,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             ) : (
               <Link
                 href="/login"
-                className="min-h-[36px] px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors shadow-sm shadow-indigo-500/20"
+                className="min-h-[36px] px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
               >
                 <LogIn className="w-3.5 h-3.5" />
                 <span>Sign In</span>
@@ -221,22 +253,35 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </div>
                 <div className="h-56 rounded-2xl bg-white/[0.03] border border-white/10" />
               </div>
-            ) : authError && !user ? (
-              <div className="max-w-md mx-auto mt-14 p-6 rounded-2xl bg-[#0f111a]/90 backdrop-blur-xl border border-white/10 shadow-2xl text-center space-y-4">
+            ) : authError && !user && !isPublicBrowsePage ? (
+              <div className="max-w-md mx-auto mt-14 p-6 rounded-2xl bg-[#0f111a] border border-white/10 text-center space-y-4">
                 <div className="w-12 h-12 rounded-2xl bg-indigo-500/15 border border-indigo-400/25 flex items-center justify-center mx-auto">
                   <AlertCircle className="w-6 h-6 text-indigo-400" />
                 </div>
                 <div className="space-y-1">
-                  <h1 className="text-lg font-semibold text-zinc-50">Sign in to continue</h1>
+                  <h1 className="text-lg font-semibold text-zinc-50">
+                    {!adminClaimed && !botConfigured ? 'Initial Bot Setup' : 'Sign in to continue'}
+                  </h1>
                   <p className="text-sm text-zinc-400">{authError}</p>
                 </div>
                 <div className="space-y-2.5 pt-1">
+                  {config && !adminClaimed && (
+                    <button
+                      type="button"
+                      disabled={claimingAdmin}
+                      onClick={() => void handleClaimAdminClick()}
+                      className="w-full min-h-[44px] px-5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-zinc-950 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <ShieldCheck className="w-4 h-4" />
+                      {claimingAdmin ? 'Claiming Admin…' : 'Claim Admin & Connect Bot'}
+                    </button>
+                  )}
                   {config?.google_login_enabled && config?.google_configured && (
                     <GoogleSignInButton />
                   )}
                   <button
                     onClick={() => void refreshSession()}
-                    className="w-full min-h-[44px] px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors shadow-sm shadow-indigo-500/20"
+                    className="w-full min-h-[44px] px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors"
                   >
                     <RefreshCw className="w-4 h-4" />
                     Try Again
@@ -293,7 +338,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {!isAuthPage && (
         <nav
           aria-label="Bottom Navigation"
-          className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#0f111a]/90 backdrop-blur-xl border-t border-white/10 pb-safe"
+          className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#0f111a]/98 border-t border-white/10 pb-safe"
         >
           <div className="grid grid-cols-4 h-16 max-w-lg mx-auto px-1">
             {NAV_ITEMS.map((item) => {
@@ -338,7 +383,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 8, scale: 0.97 }}
               transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-              className="pointer-events-auto flex items-start gap-2.5 px-4 py-3 rounded-xl bg-[#0f111a]/95 backdrop-blur-xl border border-white/15 shadow-2xl text-sm text-zinc-100"
+              className="pointer-events-auto flex items-start gap-2.5 px-4 py-3 rounded-xl bg-[#0f111a] border border-white/15 shadow-lg text-sm text-zinc-100"
             >
               {toast.tone === 'success' && (
                 <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />

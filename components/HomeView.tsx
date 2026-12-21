@@ -1,8 +1,8 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import Link from 'next/link';
-import { motion } from 'motion/react';
+import { useRouter } from 'next/navigation';
 import {
   ArrowRight,
   PlusCircle,
@@ -11,14 +11,14 @@ import {
   ChevronRight,
   CheckCircle2,
   Clock,
+  ShieldCheck,
+  Loader2,
 } from 'lucide-react';
 import { useTelegramSession } from './TelegramProvider';
-import { apiRequest } from '@/lib/api-client';
 import {
   CATEGORY_LABELS,
   TASK_TYPE_LABELS,
   formatUsdt,
-  type TaskRecord,
 } from '@/lib/types';
 import { CategoryIcon } from './TaskMeta';
 import { AnalystCard } from './AnalystCard';
@@ -31,26 +31,27 @@ function getGreeting(): string {
 }
 
 export function HomeView() {
-  const { user, config } = useTelegramSession();
-  const [featuredTasks, setFeaturedTasks] = useState<TaskRecord[]>([]);
-  const [loadingTasks, setLoadingTasks] = useState(true);
+  const router = useRouter();
+  const {
+    user,
+    config,
+    initialTasks,
+    loading,
+    adminClaimed,
+    botConfigured,
+    claimingAdmin,
+    claimAdmin,
+  } = useTelegramSession();
 
-  useEffect(() => {
-    let active = true;
-    apiRequest<{ tasks: TaskRecord[] }>('/api/tasks')
-      .then((res) => {
-        if (active) setFeaturedTasks(res.tasks.slice(0, 4));
-      })
-      .catch(() => {
-        if (active) setFeaturedTasks([]);
-      })
-      .finally(() => {
-        if (active) setLoadingTasks(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+  const featuredTasks = initialTasks.slice(0, 4);
+  const loadingTasks = loading && initialTasks.length === 0;
+
+  const handleClaimAdmin = async () => {
+    const ok = await claimAdmin();
+    if (ok) {
+      router.push('/admin');
+    }
+  };
 
   const balance = user?.wallet_balance ?? 0;
 
@@ -76,27 +77,48 @@ export function HomeView() {
         </Link>
       </div>
 
+      {/* One-Time Claim Admin Banner (permanently hidden once claimed) */}
+      {config && !adminClaimed && (
+        <section className="rounded-2xl border border-emerald-500/30 bg-emerald-500/[0.08] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1 min-w-0">
+            <div className="flex items-center gap-2 text-emerald-300">
+              <ShieldCheck className="w-4 h-4 shrink-0" />
+              <h2 className="text-sm font-semibold text-zinc-50">Claim Admin Ownership</h2>
+            </div>
+            <p className="text-xs text-zinc-300 leading-relaxed">
+              {!botConfigured
+                ? 'First-time setup: claim admin now to open Bot Settings, paste your Telegram Bot Token, and connect your webhook.'
+                : 'No administrator has claimed this workspace yet. Claim ownership to manage tasks, reviews, and payouts.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={claimingAdmin}
+            onClick={() => void handleClaimAdmin()}
+            className="w-full sm:w-auto min-h-[42px] px-5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-zinc-950 text-xs font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-colors"
+          >
+            {claimingAdmin ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <ShieldCheck className="w-4 h-4" />
+            )}
+            <span>{claimingAdmin ? 'Claiming…' : 'Claim Admin'}</span>
+          </button>
+        </section>
+      )}
+
       {/* Hero Split: Live Wallet Balance Card + Earnings Summary */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        <motion.section
-          initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-          className="lg:col-span-7 relative overflow-hidden rounded-2xl border border-white/10 bg-[#0f111a] min-h-[214px] flex flex-col justify-between p-6 shadow-xl shadow-black/25"
-        >
+        <section className="lg:col-span-7 relative overflow-hidden rounded-2xl border border-white/10 bg-[#0f111a] min-h-[214px] flex flex-col justify-between p-6">
           <img
             src="/images/wallet-hero.jpg"
             alt="Obsidian geometric backdrop"
             referrerPolicy="no-referrer"
-            className="absolute inset-0 w-full h-full object-cover opacity-55 pointer-events-none"
+            className="absolute inset-0 w-full h-full object-cover opacity-50 pointer-events-none"
           />
           <div
             aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-br from-[#09090b]/95 via-indigo-950/55 to-violet-950/35 pointer-events-none"
-          />
-          <div
-            aria-hidden="true"
-            className="absolute -top-20 -right-16 w-64 h-64 rounded-full bg-indigo-500/20 blur-3xl pointer-events-none"
+            className="absolute inset-0 bg-gradient-to-br from-[#09090b]/95 via-indigo-950/60 to-violet-950/35 pointer-events-none"
           />
 
           <div className="relative z-10 space-y-1.5">
@@ -123,28 +145,23 @@ export function HomeView() {
             </Link>
             <Link
               href="/tasks?tab=post"
-              className="min-h-[42px] px-4 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/15 backdrop-blur-md text-zinc-100 text-sm font-medium inline-flex items-center gap-2 active:scale-[0.98] transition-all whitespace-nowrap shrink-0"
+              className="min-h-[42px] px-4 rounded-xl bg-white/[0.08] hover:bg-white/[0.12] border border-white/15 text-zinc-100 text-sm font-medium inline-flex items-center gap-2 active:scale-[0.98] transition-colors whitespace-nowrap shrink-0"
             >
               <PlusCircle className="w-4 h-4 text-violet-300" />
               <span>Post Task</span>
             </Link>
             <Link
               href="/wallet?tab=deposit"
-              className="min-h-[42px] px-4 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/15 backdrop-blur-md text-zinc-100 text-sm font-medium inline-flex items-center gap-2 active:scale-[0.98] transition-all whitespace-nowrap shrink-0"
+              className="min-h-[42px] px-4 rounded-xl bg-white/[0.08] hover:bg-white/[0.12] border border-white/15 text-zinc-100 text-sm font-medium inline-flex items-center gap-2 active:scale-[0.98] transition-colors whitespace-nowrap shrink-0"
             >
               <ArrowDownLeft className="w-4 h-4 text-emerald-400" />
               <span>Deposit</span>
             </Link>
           </div>
-        </motion.section>
+        </section>
 
         {/* Active Earnings Summary */}
-        <motion.section
-          initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.32, delay: 0.04, ease: [0.16, 1, 0.3, 1] }}
-          className="lg:col-span-5 rounded-2xl border border-white/10 bg-white/[0.03] backdrop-blur-sm p-6 flex flex-col justify-between gap-5"
-        >
+        <section className="lg:col-span-5 rounded-2xl border border-white/10 bg-[#0f111a] p-6 flex flex-col justify-between gap-5">
           <div>
             <h2 className="text-sm font-semibold text-zinc-100">Earnings summary</h2>
             <p className="text-xs text-zinc-400 mt-0.5">
@@ -178,11 +195,11 @@ export function HomeView() {
               </p>
             </div>
           </div>
-        </motion.section>
+        </section>
       </div>
 
-      {/* Live Performance Analyst Card */}
-      <AnalystCard variant="compact" />
+      {/* Live Performance Analyst Card (shown for signed-in users) */}
+      {user && <AnalystCard variant="compact" />}
 
       {/* Featured Live Tasks */}
       <section className="space-y-3">
@@ -197,7 +214,7 @@ export function HomeView() {
           </Link>
         </div>
 
-        <div className="rounded-2xl border border-white/10 bg-white/[0.03] backdrop-blur-sm divide-y divide-white/[0.06] overflow-hidden">
+        <div className="rounded-2xl border border-white/10 bg-[#0f111a] divide-y divide-white/[0.06] overflow-hidden">
           {loadingTasks ? (
             <div className="p-5 space-y-3 animate-pulse">
               <div className="h-14 rounded-xl bg-white/[0.04]" />

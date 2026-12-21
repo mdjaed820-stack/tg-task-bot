@@ -226,7 +226,7 @@ export function WalletView() {
       {/* Main Split: Action Panel + History Ledger */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Action Panel */}
-        <section className="lg:col-span-5 rounded-2xl border border-white/10 bg-white/[0.03] backdrop-blur-sm p-5 sm:p-6 space-y-5">
+        <section className="lg:col-span-5 rounded-2xl border border-white/10 bg-[#0f111a] p-5 sm:p-6 space-y-5">
           <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#0b0d14] border border-white/10">
             {(
               [
@@ -498,7 +498,7 @@ export function WalletView() {
         </section>
 
         {/* Transaction Ledger & History */}
-        <section className="lg:col-span-7 rounded-2xl border border-white/10 bg-white/[0.03] backdrop-blur-sm overflow-hidden">
+        <section className="lg:col-span-7 rounded-2xl border border-white/10 bg-[#0f111a] overflow-hidden">
           <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between gap-4 flex-wrap">
             <h2 className="text-base font-semibold text-zinc-100">Activity history</h2>
             <div className="flex items-center gap-1 p-1 rounded-lg bg-[#0b0d14] border border-white/10">

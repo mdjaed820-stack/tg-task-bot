@@ -2,7 +2,7 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { apiRequest, getTelegramWebApp, triggerHaptic } from '@/lib/api-client';
-import type { AppConfigPublic, AuthSessionResponse, UserRecord } from '@/lib/types';
+import type { AppConfigPublic, TaskRecord, UserRecord } from '@/lib/types';
 
 export interface ToastItem {
   id: string;
@@ -10,16 +10,33 @@ export interface ToastItem {
   tone: 'success' | 'error' | 'info';
 }
 
+interface BootstrapResponse {
+  user: UserRecord | null;
+  tasks: TaskRecord[];
+  is_admin: boolean;
+  is_preview: boolean;
+  auth_provider: 'telegram' | 'google' | null;
+  admin_claimed: boolean;
+  bot_configured: boolean;
+  setup_required: boolean;
+  auth_error: string | null;
+  config: AppConfigPublic;
+}
+
 interface TelegramContextValue {
   user: UserRecord | null;
   config: AppConfigPublic | null;
+  initialTasks: TaskRecord[];
   isAdmin: boolean;
-  isPreview: boolean;
-  authProvider: 'telegram' | 'google' | 'preview' | null;
+  adminClaimed: boolean;
+  botConfigured: boolean;
+  claimingAdmin: boolean;
+  authProvider: 'telegram' | 'google' | null;
   loading: boolean;
   authError: string | null;
   refreshSession: () => Promise<void>;
   refreshBranding: () => Promise<void>;
+  claimAdmin: () => Promise<boolean>;
   signOut: () => Promise<void>;
   updateUser: (user: UserRecord | null | undefined) => void;
   notify: (message: string, tone?: 'success' | 'error' | 'info') => void;
@@ -32,9 +49,12 @@ const TelegramContext = createContext<TelegramContextValue | null>(null);
 export function TelegramProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserRecord | null>(null);
   const [config, setConfig] = useState<AppConfigPublic | null>(null);
+  const [initialTasks, setInitialTasks] = useState<TaskRecord[]>([]);
   const [isAdmin, setIsAdmin] = useState(false);
-  const [isPreview, setIsPreview] = useState(false);
-  const [authProvider, setAuthProvider] = useState<'telegram' | 'google' | 'preview' | null>(null);
+  const [adminClaimed, setAdminClaimed] = useState(true);
+  const [botConfigured, setBotConfigured] = useState(true);
+  const [claimingAdmin, setClaimingAdmin] = useState(false);
+  const [authProvider, setAuthProvider] = useState<'telegram' | 'google' | null>(null);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -60,6 +80,12 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
     try {
       const res = await apiRequest<{ config: AppConfigPublic }>('/api/branding');
       setConfig(res.config);
+      if (typeof res.config.admin_claimed === 'boolean') {
+        setAdminClaimed(res.config.admin_claimed);
+      }
+      if (typeof res.config.bot_configured === 'boolean') {
+        setBotConfigured(res.config.bot_configured);
+      }
     } catch {
       // keep existing config if branding endpoint is unreachable
     }
@@ -68,16 +94,19 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
   const refreshSession = useCallback(async () => {
     try {
       setAuthError(null);
-      const data = await apiRequest<AuthSessionResponse>('/api/auth/me');
+      // Single batched D1 round-trip for config + active tasks + verified user profile
+      const data = await apiRequest<BootstrapResponse>('/api/bootstrap');
       setUser(data.user);
       setConfig(data.config);
-      setIsAdmin(data.is_admin);
-      setIsPreview(data.is_preview);
-      setAuthProvider(data.auth_provider ?? (data.is_preview ? 'preview' : 'telegram'));
+      setInitialTasks(Array.isArray(data.tasks) ? data.tasks : []);
+      setIsAdmin(Boolean(data.is_admin));
+      setAdminClaimed(Boolean(data.admin_claimed));
+      setBotConfigured(Boolean(data.bot_configured));
+      setAuthProvider(data.auth_provider ?? null);
+      setAuthError(data.auth_error ?? null);
     } catch (err) {
       setUser(null);
       setIsAdmin(false);
-      setIsPreview(false);
       setAuthProvider(null);
       setAuthError(err instanceof Error ? err.message : 'Unable to connect right now.');
       void refreshBranding();
@@ -85,6 +114,48 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
       setLoading(false);
     }
   }, [refreshBranding]);
+
+  const claimAdmin = useCallback(async (): Promise<boolean> => {
+    setClaimingAdmin(true);
+    try {
+      const tgUser = getTelegramWebApp()?.initDataUnsafe?.user;
+      const res = await apiRequest<{
+        ok: boolean;
+        claimed: boolean;
+        admin_id?: string;
+        user?: UserRecord;
+        bot_configured?: boolean;
+      }>('/api/admin/claim', {
+        method: 'POST',
+        body: JSON.stringify({
+          first_name: tgUser?.first_name || undefined,
+        }),
+      });
+      if (res.claimed) {
+        setAdminClaimed(true);
+        setIsAdmin(true);
+        if (res.user) setUser(res.user);
+        if (typeof res.bot_configured === 'boolean') setBotConfigured(res.bot_configured);
+        setConfig((prev) => (prev ? { ...prev, admin_claimed: true } : prev));
+        setAuthError(null);
+        notify('Admin access claimed! Open Bot Settings to connect your Telegram Bot.', 'success');
+        return true;
+      }
+      setAdminClaimed(true);
+      notify('Admin has already been claimed.', 'error');
+      return false;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to claim admin access.';
+      if (/already been claimed/i.test(msg)) {
+        setAdminClaimed(true);
+        setConfig((prev) => (prev ? { ...prev, admin_claimed: true } : prev));
+      }
+      notify(msg, 'error');
+      return false;
+    } finally {
+      setClaimingAdmin(false);
+    }
+  }, [notify]);
 
   const signOut = useCallback(async () => {
     try {
@@ -94,7 +165,6 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
     }
     setUser(null);
     setIsAdmin(false);
-    setIsPreview(false);
     setAuthProvider(null);
     notify('Signed out.', 'info');
   }, [notify]);
@@ -108,8 +178,8 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
     if (tg) {
       tg.ready?.();
       tg.expand?.();
-      tg.setHeaderColor?.('#07090f');
-      tg.setBackgroundColor?.('#07090f');
+      tg.setHeaderColor?.('#09090b');
+      tg.setBackgroundColor?.('#09090b');
     }
     void refreshSession();
   }, [refreshSession]);
@@ -145,13 +215,17 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
       value={{
         user,
         config,
+        initialTasks,
         isAdmin,
-        isPreview,
+        adminClaimed,
+        botConfigured,
+        claimingAdmin,
         authProvider,
         loading,
         authError,
         refreshSession,
         refreshBranding,
+        claimAdmin,
         signOut,
         updateUser,
         notify,

@@ -49,7 +49,7 @@ const CATEGORY_FILTERS: Array<{ value: string; label: string }> = [
 
 export function TasksView() {
   const searchParams = useSearchParams();
-  const { user, config, updateUser, refreshSession, notify } = useTelegramSession();
+  const { user, config, initialTasks, updateUser, refreshSession, notify } = useTelegramSession();
 
   const initialTab = useMemo<MainTab>(() => {
     const t = searchParams.get('tab');
@@ -63,6 +63,7 @@ export function TasksView() {
   const [postedTasks, setPostedTasks] = useState<TaskRecord[]>([]);
   const [reviewQueue, setReviewQueue] = useState<TaskSubmissionRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const usedInitialTasksRef = useRef(false);
 
   // Auto-join verify & view redirect state
   const [verifyingTaskId, setVerifyingTaskId] = useState<number | null>(null);
@@ -105,14 +106,22 @@ export function TasksView() {
   }, [searchParams]);
 
   const loadEarnTasks = useCallback(
-    async (cat: string) => {
+    async (cat: string, skipCache = false) => {
+      const requestedId = Number(searchParams.get('task'));
+      if (!skipCache && !usedInitialTasksRef.current && cat === 'all' && initialTasks.length > 0 && !requestedId) {
+        usedInitialTasksRef.current = true;
+        setTasks(initialTasks);
+        setLoading(false);
+        return;
+      }
       setLoading(true);
       try {
         const qs = cat && cat !== 'all' ? `?category=${encodeURIComponent(cat)}` : '';
-        const res = await apiRequest<{ tasks: TaskRecord[] }>(`/api/tasks${qs}`);
+        const endpoint = user ? `/api/tasks${qs}` : `/api/tasks/public${qs}`;
+        const res = await apiRequest<{ tasks: TaskRecord[] }>(endpoint);
+        usedInitialTasksRef.current = true;
         setTasks(res.tasks);
 
-        const requestedId = Number(searchParams.get('task'));
         if (requestedId > 0) {
           const match = res.tasks.find((item) => item.id === requestedId);
           if (
@@ -130,10 +139,16 @@ export function TasksView() {
         setLoading(false);
       }
     },
-    [notify, searchParams, user?.tg_user_id]
+    [initialTasks, notify, searchParams, user]
   );
 
   const loadMyTasks = useCallback(async () => {
+    if (!user) {
+      setPostedTasks([]);
+      setReviewQueue([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const res = await apiRequest<{
@@ -147,7 +162,7 @@ export function TasksView() {
     } finally {
       setLoading(false);
     }
-  }, [notify]);
+  }, [notify, user]);
 
   useEffect(() => {
     if (tab === 'earn') {
@@ -503,14 +518,7 @@ export function TasksView() {
                 return (
                   <motion.article
                     key={task.id}
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{
-                      duration: 0.22,
-                      delay: Math.min(idx * 0.03, 0.24),
-                      ease: [0.16, 1, 0.3, 1],
-                    }}
-                    className="rounded-2xl border border-white/10 bg-white/[0.03] backdrop-blur-sm p-5 flex flex-col justify-between gap-4 hover:-translate-y-0.5 hover:border-indigo-400/30 hover:bg-white/[0.045] transition-all"
+                    className="rounded-2xl border border-white/10 bg-[#0f111a] p-5 flex flex-col justify-between gap-4 hover:border-indigo-400/35 transition-colors"
                   >
                     <div className="space-y-3">
                       <div className="flex items-start justify-between gap-3">
@@ -677,7 +685,7 @@ export function TasksView() {
           onSubmit={handleCreateTask}
           className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start"
         >
-          <div className="lg:col-span-8 rounded-2xl border border-white/10 bg-white/[0.03] backdrop-blur-sm p-5 sm:p-6 space-y-5">
+          <div className="lg:col-span-8 rounded-2xl border border-white/10 bg-[#0f111a] p-5 sm:p-6 space-y-5">
             <div>
               <h2 className="text-base font-semibold text-zinc-50">Campaign details</h2>
               <p className="text-xs text-zinc-400 mt-0.5">
@@ -849,7 +857,7 @@ export function TasksView() {
           </div>
 
           {/* Live Total Cost Summary */}
-          <aside className="lg:col-span-4 rounded-2xl border border-white/10 bg-[#0f111a]/90 backdrop-blur-xl p-5 sm:p-6 space-y-5 lg:sticky lg:top-20 shadow-xl shadow-black/20">
+          <aside className="lg:col-span-4 rounded-2xl border border-white/10 bg-[#0f111a] p-5 sm:p-6 space-y-5 lg:sticky lg:top-20">
             <h3 className="text-sm font-semibold text-zinc-100">Budget breakdown</h3>
 
             <dl className="space-y-3 text-sm">
@@ -1121,7 +1129,7 @@ export function TasksView() {
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setSelectedTask(null)}
-              className="absolute inset-0 bg-black/75 backdrop-blur-sm"
+              className="absolute inset-0 bg-black/80"
             />
             <motion.div
               initial={{ opacity: 0, y: 28 }}
@@ -1305,7 +1313,7 @@ export function TasksView() {
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setLightboxImage(null)}
-              className="absolute inset-0 bg-black/85 backdrop-blur-sm"
+              className="absolute inset-0 bg-black/90"
             />
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}

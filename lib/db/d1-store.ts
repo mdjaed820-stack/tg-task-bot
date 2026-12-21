@@ -15,6 +15,8 @@ import {
 } from '../types';
 import type { TelegramAuthUser } from '../telegram-auth';
 import type {
+  BootstrapData,
+  ClaimAdminResult,
   CreateDepositInput,
   CreateTaskInput,
   CreateWithdrawalInput,
@@ -24,6 +26,62 @@ import type {
   TaskBotRepository,
   UpdateTaskPatch,
 } from './types';
+
+function buildPublicConfigFromMap(
+  map: Map<string, string>,
+  env: TaskBotEnv,
+  adminClaimed: boolean
+): { config: AppConfigPublic; botConfigured: boolean } {
+  const getNum = (key: string, fallback: number) => {
+    const val = map.get(key);
+    const parsed = val !== undefined ? Number(val) : NaN;
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+  };
+  const gwUrl = map.get('payment_gateway_url') || env.PAYMENT_GATEWAY_URL || '';
+  const gwKey = map.get('payment_gateway_api_key') || env.PAYMENT_GATEWAY_API_KEY || '';
+  const depositAddr = map.get('bep20_deposit_address') || env.BEP20_DEPOSIT_ADDRESS || '';
+  const botUsername =
+    map.get('bot_username') || env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME || 'TaskBotApp';
+  const supportHandle = map.get('support_handle') || env.SUPPORT_TG_HANDLE || 'TaskBotSupport';
+  const siteName = map.get('site_name') || 'Task Bot';
+  const siteTagline = map.get('site_tagline') || 'Instant micro-tasks and USDT rewards';
+  const siteLogoUrl = map.get('site_logo_url') || '';
+  const siteFaviconUrl = map.get('site_favicon_url') || '';
+  const siteUrl = map.get('site_url') || '';
+  const googleEnabledRaw = map.get('google_login_enabled') || 'false';
+  const googleClientId = map.get('google_client_id') || env.GOOGLE_CLIENT_ID || '';
+  const googleClientSecret = map.get('google_client_secret') || env.GOOGLE_CLIENT_SECRET || '';
+  const webhookConnected = map.get('bot_webhook_connected') === 'true';
+  const botTokenRaw = (map.get('bot_token') || '').trim();
+  const botConfigured = Boolean(
+    botTokenRaw || env.TELEGRAM_BOT_TOKEN?.trim() || env.BOT_TOKEN?.trim()
+  );
+
+  return {
+    botConfigured,
+    config: {
+      min_deposit_usdt: getNum('min_deposit_usdt', 5),
+      min_withdraw_usdt: getNum('min_withdraw_usdt', 5),
+      withdraw_fee_percent: getNum('withdraw_fee_percent', 2),
+      referral_bonus_percent: getNum('referral_bonus_percent', 5),
+      platform_fee_percent: getNum('platform_fee_percent', 0),
+      support_handle: supportHandle,
+      bot_username: botUsername,
+      bep20_deposit_address: depositAddr,
+      takapay_configured: Boolean(gwUrl.trim() && gwKey.trim()),
+      site_name: siteName,
+      site_tagline: siteTagline,
+      site_logo_url: siteLogoUrl,
+      site_favicon_url: siteFaviconUrl,
+      site_url: siteUrl,
+      google_login_enabled: googleEnabledRaw === 'true',
+      google_configured: Boolean(googleClientId.trim() && googleClientSecret.trim()),
+      bot_webhook_connected: webhookConnected,
+      bot_configured: botConfigured,
+      admin_claimed: adminClaimed,
+    },
+  };
+}
 
 // Pure parameterized Cloudflare D1 repository.
 // Schema is managed exclusively via Wrangler D1 migrations in migrations/0001_init.sql.
@@ -246,7 +304,161 @@ export class D1TaskBotRepository implements TaskBotRepository {
     return this.getUserByTgId(tgUserId);
   }
 
-  async listAvailableTasks(viewerTgId: string, category?: string): Promise<TaskRecord[]> {
+  async isAdminClaimed(): Promise<boolean> {
+    const row = await this.db
+      .prepare(`SELECT value FROM settings WHERE key = 'admin_claimed' LIMIT 1`)
+      .first<{ value: string }>();
+    if (row?.value === '1') return true;
+    try {
+      const adminUser = await this.db
+        .prepare(`SELECT 1 AS ok FROM users WHERE role = 'admin' LIMIT 1`)
+        .first<{ ok: number }>();
+      return Boolean(adminUser?.ok);
+    } catch {
+      return false;
+    }
+  }
+
+  async claimAdmin(actor: TelegramAuthUser): Promise<ClaimAdminResult> {
+    await this.db
+      .prepare(
+        `INSERT OR IGNORE INTO settings (key, value, is_secret) VALUES ('admin_claimed', '0', 0)`
+      )
+      .run();
+
+    // Check atomically whether an admin already exists before flipping the flag.
+    let adminRoleExists = false;
+    try {
+      const existingAdmin = await this.db
+        .prepare(`SELECT 1 AS ok FROM users WHERE role = 'admin' LIMIT 1`)
+        .first<{ ok: number }>();
+      adminRoleExists = Boolean(existingAdmin?.ok);
+    } catch {
+      adminRoleExists = false;
+    }
+    if (adminRoleExists) {
+      return { claimed: false };
+    }
+
+    const lockRes = await this.db
+      .prepare(
+        `UPDATE settings
+            SET value = '1', updated_by = ?, updated_at = datetime('now')
+          WHERE key = 'admin_claimed' AND value = '0'`
+      )
+      .bind(actor.tg_user_id)
+      .run();
+
+    if (!lockRes.meta.changes) {
+      return { claimed: false };
+    }
+
+    const user = await this.upsertUser(actor);
+    try {
+      await this.db
+        .prepare(`UPDATE users SET role = 'admin', updated_at = datetime('now') WHERE tg_user_id = ?`)
+        .bind(user.tg_user_id)
+        .run();
+    } catch {
+      // If migration 0002 has not been applied yet, settings.admin_claimed + admin_tg_id still lock access.
+    }
+
+    await this.upsertSetting('admin_tg_id', user.tg_user_id, false, user.tg_user_id);
+    const updatedUser = (await this.getUserByTgId(user.tg_user_id)) ?? { ...user, role: 'admin' };
+    return {
+      claimed: true,
+      admin_id: user.tg_user_id,
+      user: { ...updatedUser, role: 'admin' },
+    };
+  }
+
+  async getBootstrapData(
+    env: TaskBotEnv,
+    viewerTgId: string | null,
+    category?: string
+  ): Promise<BootstrapData> {
+    const hasCategory = Boolean(category && category !== 'all');
+    const tasksSql = viewerTgId
+      ? hasCategory
+        ? `SELECT t.*, u.first_name AS creator_name, u.username AS creator_username,
+                  s.status AS my_submission_status
+           FROM tasks t
+           LEFT JOIN users u ON u.tg_user_id = t.creator_tg_id
+           LEFT JOIN task_submissions s ON s.task_id = t.id AND s.worker_tg_id = ?
+           WHERE t.status = 'active' AND t.remaining_slots > 0 AND t.category = ?
+           ORDER BY t.featured DESC, t.created_at DESC
+           LIMIT 50`
+        : `SELECT t.*, u.first_name AS creator_name, u.username AS creator_username,
+                  s.status AS my_submission_status
+           FROM tasks t
+           LEFT JOIN users u ON u.tg_user_id = t.creator_tg_id
+           LEFT JOIN task_submissions s ON s.task_id = t.id AND s.worker_tg_id = ?
+           WHERE t.status = 'active' AND t.remaining_slots > 0
+           ORDER BY t.featured DESC, t.created_at DESC
+           LIMIT 50`
+      : hasCategory
+      ? `SELECT t.id, t.creator_tg_id, t.title, t.description, t.category, t.task_type,
+                t.target_url, t.proof_instructions, t.reward_usdt, t.total_slots,
+                t.remaining_slots, t.completed_slots, t.budget_usdt, t.auto_approve,
+                t.featured, t.status, t.created_at, t.updated_at
+         FROM tasks t
+         WHERE t.status = 'active' AND t.remaining_slots > 0 AND t.category = ?
+         ORDER BY t.featured DESC, t.created_at DESC
+         LIMIT 50`
+      : `SELECT t.id, t.creator_tg_id, t.title, t.description, t.category, t.task_type,
+                t.target_url, t.proof_instructions, t.reward_usdt, t.total_slots,
+                t.remaining_slots, t.completed_slots, t.budget_usdt, t.auto_approve,
+                t.featured, t.status, t.created_at, t.updated_at
+         FROM tasks t
+         WHERE t.status = 'active' AND t.remaining_slots > 0
+         ORDER BY t.featured DESC, t.created_at DESC
+         LIMIT 50`;
+
+    const settingsStmt = this.db.prepare(`SELECT key, value FROM settings`);
+    const tasksStmt = viewerTgId
+      ? hasCategory
+        ? this.db.prepare(tasksSql).bind(viewerTgId, category)
+        : this.db.prepare(tasksSql).bind(viewerTgId)
+      : hasCategory
+      ? this.db.prepare(tasksSql).bind(category)
+      : this.db.prepare(tasksSql);
+
+    const stmts = viewerTgId
+      ? [
+          settingsStmt,
+          tasksStmt,
+          this.db.prepare(`SELECT * FROM users WHERE tg_user_id = ? LIMIT 1`).bind(viewerTgId),
+        ]
+      : [settingsStmt, tasksStmt];
+
+    // Single Cloudflare D1 batch round-trip for settings + tasks + optional user profile
+    const batchResults = await this.db.batch<{ results?: unknown[] }>(stmts);
+    const settingsRows = (batchResults[0]?.results ?? []) as Array<{ key: string; value: string }>;
+    const taskRows = (batchResults[1]?.results ?? []) as TaskRecord[];
+    const userRows = viewerTgId ? ((batchResults[2]?.results ?? []) as UserRecord[]) : [];
+
+    const map = new Map<string, string>();
+    for (const r of settingsRows) {
+      map.set(r.key, r.value);
+    }
+
+    const user = userRows[0] ?? null;
+    const adminClaimed = map.get('admin_claimed') === '1' || user?.role === 'admin';
+    const { config, botConfigured } = buildPublicConfigFromMap(map, env, adminClaimed);
+
+    return {
+      user,
+      tasks: taskRows.map((r) => ({ ...r, task_type: r.task_type || 'manual_ss' })),
+      config,
+      admin_claimed: adminClaimed,
+      bot_configured: botConfigured,
+    };
+  }
+
+  async listAvailableTasks(viewerTgId: string | null, category?: string): Promise<TaskRecord[]> {
+    if (!viewerTgId) {
+      return this.listPublicTasks(category);
+    }
     const hasCategory = Boolean(category && category !== 'all');
     const sql = hasCategory
       ? `SELECT t.*, u.first_name AS creator_name, u.username AS creator_username,
@@ -269,6 +481,28 @@ export class D1TaskBotRepository implements TaskBotRepository {
     const stmt = hasCategory
       ? this.db.prepare(sql).bind(viewerTgId, category)
       : this.db.prepare(sql).bind(viewerTgId);
+    const { results } = await stmt.all<TaskRecord>();
+    return results.map((r) => ({ ...r, task_type: r.task_type || 'manual_ss' }));
+  }
+
+  async listPublicTasks(category?: string): Promise<TaskRecord[]> {
+    const hasCategory = Boolean(category && category !== 'all');
+    const sql = hasCategory
+      ? `SELECT id, creator_tg_id, title, description, category, task_type, target_url,
+                proof_instructions, reward_usdt, total_slots, remaining_slots, completed_slots,
+                budget_usdt, auto_approve, featured, status, created_at, updated_at
+         FROM tasks
+         WHERE status = 'active' AND remaining_slots > 0 AND category = ?
+         ORDER BY featured DESC, created_at DESC
+         LIMIT 60`
+      : `SELECT id, creator_tg_id, title, description, category, task_type, target_url,
+                proof_instructions, reward_usdt, total_slots, remaining_slots, completed_slots,
+                budget_usdt, auto_approve, featured, status, created_at, updated_at
+         FROM tasks
+         WHERE status = 'active' AND remaining_slots > 0
+         ORDER BY featured DESC, created_at DESC
+         LIMIT 60`;
+    const stmt = hasCategory ? this.db.prepare(sql).bind(category) : this.db.prepare(sql);
     const { results } = await stmt.all<TaskRecord>();
     return results.map((r) => ({ ...r, task_type: r.task_type || 'manual_ss' }));
   }
@@ -1012,95 +1246,67 @@ export class D1TaskBotRepository implements TaskBotRepository {
   }
 
   async getPublicConfig(env: TaskBotEnv): Promise<AppConfigPublic> {
-    const getNum = async (key: string, fallback: number) => {
-      const val = await this.getSettingValue(key);
-      const parsed = val !== null ? Number(val) : NaN;
-      return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
-    };
-    const gwUrl = (await this.getSettingValue('payment_gateway_url')) || env.PAYMENT_GATEWAY_URL || '';
-    const gwKey =
-      (await this.getSettingValue('payment_gateway_api_key')) || env.PAYMENT_GATEWAY_API_KEY || '';
-    const depositAddr =
-      (await this.getSettingValue('bep20_deposit_address')) || env.BEP20_DEPOSIT_ADDRESS || '';
-    const botUsername =
-      (await this.getSettingValue('bot_username')) ||
-      env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME ||
-      'TaskBotApp';
-    const supportHandle =
-      (await this.getSettingValue('support_handle')) || env.SUPPORT_TG_HANDLE || 'TaskBotSupport';
-    const siteName = (await this.getSettingValue('site_name')) || 'Task Bot';
-    const siteTagline =
-      (await this.getSettingValue('site_tagline')) || 'Instant micro-tasks and USDT rewards';
-    const siteLogoUrl = (await this.getSettingValue('site_logo_url')) || '';
-    const siteFaviconUrl = (await this.getSettingValue('site_favicon_url')) || '';
-    const siteUrl = (await this.getSettingValue('site_url')) || '';
-    const googleEnabledRaw = (await this.getSettingValue('google_login_enabled')) || 'false';
-    const googleClientId =
-      (await this.getSettingValue('google_client_id')) || env.GOOGLE_CLIENT_ID || '';
-    const googleClientSecret =
-      (await this.getSettingValue('google_client_secret')) || env.GOOGLE_CLIENT_SECRET || '';
-    const webhookConnected = (await this.getSettingValue('bot_webhook_connected')) === 'true';
-
-    return {
-      min_deposit_usdt: await getNum('min_deposit_usdt', 5),
-      min_withdraw_usdt: await getNum('min_withdraw_usdt', 5),
-      withdraw_fee_percent: await getNum('withdraw_fee_percent', 2),
-      referral_bonus_percent: await getNum('referral_bonus_percent', 5),
-      platform_fee_percent: await getNum('platform_fee_percent', 0),
-      support_handle: supportHandle,
-      bot_username: botUsername,
-      bep20_deposit_address: depositAddr,
-      takapay_configured: Boolean(gwUrl.trim() && gwKey.trim()),
-      site_name: siteName,
-      site_tagline: siteTagline,
-      site_logo_url: siteLogoUrl,
-      site_favicon_url: siteFaviconUrl,
-      site_url: siteUrl,
-      google_login_enabled: googleEnabledRaw === 'true',
-      google_configured: Boolean(googleClientId.trim() && googleClientSecret.trim()),
-      bot_webhook_connected: webhookConnected,
-    };
+    const { results } = await this.db
+      .prepare(`SELECT key, value FROM settings`)
+      .all<{ key: string; value: string }>();
+    const map = new Map<string, string>();
+    for (const r of results) {
+      map.set(r.key, r.value);
+    }
+    let adminClaimed = map.get('admin_claimed') === '1';
+    if (!adminClaimed) {
+      try {
+        const existingAdmin = await this.db
+          .prepare(`SELECT 1 AS ok FROM users WHERE role = 'admin' LIMIT 1`)
+          .first<{ ok: number }>();
+        adminClaimed = Boolean(existingAdmin?.ok);
+      } catch {
+        adminClaimed = false;
+      }
+    }
+    return buildPublicConfigFromMap(map, env, adminClaimed).config;
   }
 
   async getAdminOverview(): Promise<AdminOverview> {
-    const users = await this.db
-      .prepare(`SELECT COUNT(*) AS c FROM users`)
-      .first<{ c: number }>();
-    const tasks = await this.db
-      .prepare(
+    const batch = await this.db.batch<{ results?: Record<string, unknown>[] }>([
+      this.db.prepare(`SELECT COUNT(*) AS c FROM users`),
+      this.db.prepare(
         `SELECT COUNT(*) AS c, COALESCE(SUM(remaining_slots * reward_usdt), 0) AS escrow
          FROM tasks WHERE status = 'active'`
-      )
-      .first<{ c: number; escrow: number }>();
-    const submissions = await this.db
-      .prepare(`SELECT COUNT(*) AS c FROM task_submissions WHERE status = 'pending'`)
-      .first<{ c: number }>();
-    const deposits = await this.db
-      .prepare(
+      ),
+      this.db.prepare(`SELECT COUNT(*) AS c FROM task_submissions WHERE status = 'pending'`),
+      this.db.prepare(
         `SELECT
            COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_c,
            COALESCE(SUM(CASE WHEN status = 'confirmed' THEN amount_usdt ELSE 0 END), 0) AS total_usdt
          FROM deposits`
-      )
-      .first<{ pending_c: number; total_usdt: number }>();
-    const withdrawals = await this.db
-      .prepare(
+      ),
+      this.db.prepare(
         `SELECT
            COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_c,
            COALESCE(SUM(CASE WHEN status = 'approved' THEN amount_usdt ELSE 0 END), 0) AS total_usdt
          FROM withdrawals`
-      )
-      .first<{ pending_c: number; total_usdt: number }>();
+      ),
+    ]);
+
+    const users = (batch[0]?.results?.[0] ?? {}) as { c?: number };
+    const tasks = (batch[1]?.results?.[0] ?? {}) as { c?: number; escrow?: number };
+    const submissions = (batch[2]?.results?.[0] ?? {}) as { c?: number };
+    const deposits = (batch[3]?.results?.[0] ?? {}) as { pending_c?: number; total_usdt?: number };
+    const withdrawals = (batch[4]?.results?.[0] ?? {}) as {
+      pending_c?: number;
+      total_usdt?: number;
+    };
 
     return {
-      total_users: Number(users?.c ?? 0),
-      active_tasks: Number(tasks?.c ?? 0),
-      pending_submissions: Number(submissions?.c ?? 0),
-      pending_withdrawals: Number(withdrawals?.pending_c ?? 0),
-      pending_deposits: Number(deposits?.pending_c ?? 0),
-      total_deposits_usdt: roundUsdt(Number(deposits?.total_usdt ?? 0)),
-      total_withdrawals_usdt: roundUsdt(Number(withdrawals?.total_usdt ?? 0)),
-      total_task_escrow_usdt: roundUsdt(Number(tasks?.escrow ?? 0)),
+      total_users: Number(users.c ?? 0),
+      active_tasks: Number(tasks.c ?? 0),
+      pending_submissions: Number(submissions.c ?? 0),
+      pending_withdrawals: Number(withdrawals.pending_c ?? 0),
+      pending_deposits: Number(deposits.pending_c ?? 0),
+      total_deposits_usdt: roundUsdt(Number(deposits.total_usdt ?? 0)),
+      total_withdrawals_usdt: roundUsdt(Number(withdrawals.total_usdt ?? 0)),
+      total_task_escrow_usdt: roundUsdt(Number(tasks.escrow ?? 0)),
     };
   }
 }

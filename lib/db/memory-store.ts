@@ -15,6 +15,8 @@ import {
 } from '../types';
 import type { TelegramAuthUser } from '../telegram-auth';
 import type {
+  BootstrapData,
+  ClaimAdminResult,
   CreateDepositInput,
   CreateTaskInput,
   CreateWithdrawalInput,
@@ -74,6 +76,8 @@ function createInitialState(): MemoryState {
     ['google_login_enabled', 'false', 0],
     ['google_client_id', '', 0],
     ['google_client_secret', '', 1],
+    ['admin_claimed', '0', 0],
+    ['admin_tg_id', '', 0],
   ];
   for (const [key, value, is_secret] of defaultSettings) {
     settings.set(key, { key, value, is_secret, updated_by: 'system', updated_at: ts });
@@ -171,6 +175,7 @@ export class MemoryTaskBotRepository implements TaskBotRepository {
       referral_count: 0,
       is_banned: 0,
       auth_provider: 'telegram',
+      role: 'user',
       last_seen_at: ts,
       created_at: ts,
       updated_at: ts,
@@ -225,6 +230,7 @@ export class MemoryTaskBotRepository implements TaskBotRepository {
       email: emailNorm,
       google_id: profile.google_id,
       auth_provider: 'google',
+      role: 'user',
       last_seen_at: ts,
       created_at: ts,
       updated_at: ts,
@@ -332,7 +338,57 @@ export class MemoryTaskBotRepository implements TaskBotRepository {
     };
   }
 
-  async listAvailableTasks(viewerTgId: string, category?: string): Promise<TaskRecord[]> {
+  async isAdminClaimed(): Promise<boolean> {
+    const state = getState();
+    if (state.settings.get('admin_claimed')?.value === '1') return true;
+    for (const u of state.users.values()) {
+      if (u.role === 'admin') return true;
+    }
+    return false;
+  }
+
+  async claimAdmin(actor: TelegramAuthUser): Promise<ClaimAdminResult> {
+    if (await this.isAdminClaimed()) {
+      return { claimed: false };
+    }
+    const user = await this.upsertUser(actor);
+    const state = getState();
+    const target = state.users.get(user.tg_user_id);
+    if (target) {
+      target.role = 'admin';
+      target.updated_at = nowSql();
+    }
+    await this.upsertSetting('admin_claimed', '1', false, user.tg_user_id);
+    await this.upsertSetting('admin_tg_id', user.tg_user_id, false, user.tg_user_id);
+    return {
+      claimed: true,
+      admin_id: user.tg_user_id,
+      user: target ? { ...target } : { ...user, role: 'admin' },
+    };
+  }
+
+  async getBootstrapData(
+    env: TaskBotEnv,
+    viewerTgId: string | null,
+    category?: string
+  ): Promise<BootstrapData> {
+    const [config, tasks, user, adminClaimed] = await Promise.all([
+      this.getPublicConfig(env),
+      viewerTgId ? this.listAvailableTasks(viewerTgId, category) : this.listPublicTasks(category),
+      viewerTgId ? this.getUserByTgId(viewerTgId) : Promise.resolve(null),
+      this.isAdminClaimed(),
+    ]);
+    return {
+      user,
+      tasks,
+      config,
+      admin_claimed: adminClaimed,
+      bot_configured: Boolean(config.bot_configured),
+    };
+  }
+
+  async listAvailableTasks(viewerTgId: string | null, category?: string): Promise<TaskRecord[]> {
+    if (!viewerTgId) return this.listPublicTasks(category);
     const state = getState();
     return Array.from(state.tasks.values())
       .filter((t) => t.status === 'active' && t.remaining_slots > 0)
@@ -342,6 +398,21 @@ export class MemoryTaskBotRepository implements TaskBotRepository {
         return b.created_at.localeCompare(a.created_at);
       })
       .map((t) => this.hydrateTask(state, t, viewerTgId));
+  }
+
+  async listPublicTasks(category?: string): Promise<TaskRecord[]> {
+    const state = getState();
+    return Array.from(state.tasks.values())
+      .filter((t) => t.status === 'active' && t.remaining_slots > 0)
+      .filter((t) => (!category || category === 'all' ? true : t.category === category))
+      .sort((a, b) => {
+        if (b.featured !== a.featured) return b.featured - a.featured;
+        return b.created_at.localeCompare(a.created_at);
+      })
+      .map((t) => ({
+        ...this.hydrateTask(state, t),
+        chat_id: undefined,
+      }));
   }
 
   async listMyPostedTasks(creatorTgId: string): Promise<TaskRecord[]> {
@@ -922,6 +993,11 @@ export class MemoryTaskBotRepository implements TaskBotRepository {
     const googleClientSecret =
       (await this.getSettingValue('google_client_secret')) || env.GOOGLE_CLIENT_SECRET || '';
     const webhookConnected = (await this.getSettingValue('bot_webhook_connected')) === 'true';
+    const storedBotToken = (await this.getSettingValue('bot_token')) || '';
+    const botConfigured = Boolean(
+      storedBotToken.trim() || env.TELEGRAM_BOT_TOKEN?.trim() || env.BOT_TOKEN?.trim()
+    );
+    const adminClaimed = await this.isAdminClaimed();
 
     return {
       min_deposit_usdt: await getNum('min_deposit_usdt', 5),
@@ -941,6 +1017,8 @@ export class MemoryTaskBotRepository implements TaskBotRepository {
       google_login_enabled: googleEnabledRaw === 'true',
       google_configured: Boolean(googleClientId.trim() && googleClientSecret.trim()),
       bot_webhook_connected: webhookConnected,
+      bot_configured: botConfigured,
+      admin_claimed: adminClaimed,
     };
   }
 

@@ -7,7 +7,6 @@ export interface TelegramAuthUser {
   last_name: string | null;
   photo_url: string | null;
   start_param: string | null;
-  is_preview: boolean;
 }
 
 export interface VerifyTelegramResult {
@@ -15,16 +14,6 @@ export interface VerifyTelegramResult {
   user?: TelegramAuthUser;
   error?: string;
 }
-
-export const PREVIEW_USER: TelegramAuthUser = {
-  tg_user_id: '749201884',
-  username: 'ariyan_dev',
-  first_name: 'Ariyan',
-  last_name: 'Rahman',
-  photo_url: null,
-  start_param: null,
-  is_preview: true,
-};
 
 function bytesToHex(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
@@ -124,7 +113,6 @@ export async function verifyTelegramInitData(
         last_name: parsed.last_name ? String(parsed.last_name).slice(0, 80) : null,
         photo_url: safePhoto,
         start_param: refId && isValidTgId(refId) ? refId : null,
-        is_preview: false,
       },
     };
   } catch {
@@ -135,9 +123,11 @@ export async function verifyTelegramInitData(
 export function isAdminTelegramId(
   tgUserId: string,
   adminIdsCsv: string | undefined,
-  allowPreviewAdmin: boolean,
-  isPreview: boolean
+  userRole?: string | null
 ): boolean {
+  if (userRole === 'admin') {
+    return true;
+  }
   const list = (adminIdsCsv || '')
     .split(',')
     .map((item) => item.trim())
@@ -147,5 +137,5 @@ export function isAdminTelegramId(
     return list.includes(tgUserId);
   }
 
-  return allowPreviewAdmin && isPreview;
+  return false;
 }

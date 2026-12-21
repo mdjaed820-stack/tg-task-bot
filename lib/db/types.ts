@@ -54,6 +54,7 @@ export interface TaskBotEnv {
   R2_MEDIA_PREFIX?: string;
   R2_PUBLIC_BASE_URL?: string;
   APP_URL?: string;
+  TELEGRAM_BOT_TOKEN?: string;
   BOT_TOKEN?: string;
   ADMIN_TG_IDS?: string;
   ADMIN_PASSWORD?: string;
@@ -62,7 +63,6 @@ export interface TaskBotEnv {
   BEP20_DEPOSIT_ADDRESS?: string;
   NEXT_PUBLIC_TELEGRAM_BOT_USERNAME?: string;
   SUPPORT_TG_HANDLE?: string;
-  DEV_PREVIEW_AUTH?: string;
   NODE_ENV?: string;
   APP_VERSION?: string;
   PACKAGE_SLUG?: string;
@@ -133,6 +133,20 @@ export interface CreateWithdrawalInput {
   bep20_address: string;
 }
 
+export interface ClaimAdminResult {
+  claimed: boolean;
+  admin_id?: string;
+  user?: UserRecord;
+}
+
+export interface BootstrapData {
+  user: UserRecord | null;
+  tasks: TaskRecord[];
+  config: AppConfigPublic;
+  admin_claimed: boolean;
+  bot_configured: boolean;
+}
+
 export interface TaskBotRepository {
   // Users
   upsertUser(authUser: TelegramAuthUser): Promise<UserRecord>;
@@ -150,8 +164,16 @@ export interface TaskBotRepository {
   ): Promise<UserRecord>;
   setUserBan(tgUserId: string, banned: boolean): Promise<UserRecord | null>;
 
+  // One-time Admin Claim
+  isAdminClaimed(): Promise<boolean>;
+  claimAdmin(actor: TelegramAuthUser): Promise<ClaimAdminResult>;
+
+  // Fast batched initial load
+  getBootstrapData(env: TaskBotEnv, viewerTgId: string | null, category?: string): Promise<BootstrapData>;
+
   // Tasks
-  listAvailableTasks(viewerTgId: string, category?: string): Promise<TaskRecord[]>;
+  listAvailableTasks(viewerTgId: string | null, category?: string): Promise<TaskRecord[]>;
+  listPublicTasks(category?: string): Promise<TaskRecord[]>;
   listMyPostedTasks(creatorTgId: string): Promise<TaskRecord[]>;
   listAllTasks(): Promise<TaskRecord[]>;
   getTaskById(id: number): Promise<TaskRecord | null>;

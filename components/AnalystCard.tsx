@@ -62,7 +62,7 @@ export function AnalystCard({ variant = 'compact' }: AnalystCardProps) {
   return (
     <section
       aria-label="Performance analyst overview"
-      className="rounded-2xl border border-white/10 bg-white/[0.03] backdrop-blur-sm p-5 sm:p-6 space-y-5"
+      className="rounded-2xl border border-white/10 bg-[#0f111a] p-5 sm:p-6 space-y-5"
     >
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">

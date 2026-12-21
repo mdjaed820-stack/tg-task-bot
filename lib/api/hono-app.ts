@@ -4,7 +4,6 @@ import { getRepository, getRuntimeEnv } from '../db';
 import type { TaskBotEnv, TaskBotRepository } from '../db/types';
 import {
   isAdminTelegramId,
-  PREVIEW_USER,
   verifyTelegramInitData,
 } from '../telegram-auth';
 import {
@@ -51,9 +50,15 @@ type Variables = {
   user: UserRecord;
   isAdmin: boolean;
   isPreview: boolean;
-  authProvider: 'telegram' | 'google' | 'preview';
+  authProvider: 'telegram' | 'google';
   adminSessionUid: string | null;
 };
+
+async function resolveBotToken(repo: TaskBotRepository, env: TaskBotEnv): Promise<string> {
+  const stored = await repo.getSettingValue('bot_token');
+  const decrypted = await decryptSecret(stored, env);
+  return (decrypted || env.TELEGRAM_BOT_TOKEN || env.BOT_TOKEN || '').trim();
+}
 
 const taskTypeEnum = z.enum(['auto_join', 'view_redirect', 'manual_ss']);
 const taskCategoryEnum = z.enum(['telegram_join', 'visit_link', 'follow_social', 'app_action', 'other']);
@@ -242,11 +247,277 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
     const repo = getRepository(env);
     const config = await repo.getPublicConfig(env);
     const origin = resolveSiteOrigin(c.req.raw, env, config.site_url);
+    c.header('Cache-Control', 'public, max-age=15, stale-while-revalidate=30');
     return c.json({
       config: {
         ...config,
         detected_origin: origin,
       },
+    });
+  });
+
+  // Public read-only active tasks feed (short Edge cache for fast mobile load)
+  app.get('/tasks/public', async (c) => {
+    const env = getRuntimeEnv(workerEnv);
+    const repo = getRepository(env);
+    const category = c.req.query('category') || 'all';
+    const tasks = await repo.listPublicTasks(category);
+    c.header('Cache-Control', 'public, max-age=15, s-maxage=30, stale-while-revalidate=60');
+    return c.json({ tasks });
+  });
+
+  // Single round-trip D1 batched bootstrap (loads settings, tasks, and optional verified user in 1 batch)
+  app.get('/bootstrap', async (c) => {
+    const env = getRuntimeEnv(workerEnv);
+    const repo = getRepository(env);
+    const category = c.req.query('category') || 'all';
+    const cookies = parseCookieHeader(c.req.header('cookie'));
+    const initData =
+      c.req.header('x-telegram-init-data') ||
+      c.req.header('authorization')?.replace(/^tma\s+/i, '') ||
+      '';
+
+    let viewerTgId: string | null = null;
+    let authProvider: 'telegram' | 'google' | null = null;
+    let authError: string | null = null;
+    let setupRequired = false;
+
+    const botToken = await resolveBotToken(repo, env);
+    if (initData.trim()) {
+      if (!botToken) {
+        setupRequired = true;
+        authError = 'Bot token is not configured yet. Claim admin to open Bot Settings.';
+      } else {
+        const verified = await verifyTelegramInitData(initData, botToken);
+        if (verified.ok && verified.user) {
+          const upserted = await repo.upsertUser(verified.user);
+          viewerTgId = upserted.tg_user_id;
+          authProvider = 'telegram';
+        } else {
+          authError = verified.error || 'Telegram verification failed.';
+        }
+      }
+    } else if (cookies[SESSION_COOKIE_NAME]) {
+      const session = await verifySessionToken(cookies[SESSION_COOKIE_NAME], env);
+      if (session) {
+        viewerTgId = session.uid;
+        authProvider = 'google';
+      }
+    }
+
+    const bootstrap = await repo.getBootstrapData(env, viewerTgId, category);
+    const origin = resolveSiteOrigin(c.req.raw, env, bootstrap.config.site_url);
+    const adminSession = await verifySessionToken(cookies[ADMIN_SESSION_COOKIE_NAME], env);
+    const hasAdminCookie = Boolean(adminSession && adminSession.provider === 'admin');
+    const isAdmin =
+      hasAdminCookie ||
+      Boolean(
+        bootstrap.user &&
+          isAdminTelegramId(bootstrap.user.tg_user_id, env.ADMIN_TG_IDS, bootstrap.user.role)
+      );
+
+    if (!viewerTgId) {
+      c.header('Cache-Control', 'public, max-age=10, s-maxage=20, stale-while-revalidate=30');
+    } else {
+      c.header('Cache-Control', 'private, no-store');
+    }
+
+    return c.json({
+      user: bootstrap.user,
+      tasks: bootstrap.tasks,
+      is_admin: isAdmin,
+      is_preview: false,
+      auth_provider: authProvider,
+      admin_claimed: bootstrap.admin_claimed,
+      bot_configured: Boolean(botToken || bootstrap.bot_configured),
+      setup_required: setupRequired || (!bootstrap.admin_claimed && !botToken),
+      auth_error: authError,
+      config: {
+        ...bootstrap.config,
+        bot_configured: Boolean(botToken || bootstrap.bot_configured),
+        admin_claimed: bootstrap.admin_claimed,
+        detected_origin: origin,
+      },
+    });
+  });
+
+  // Telegram Mini App auth endpoint (reads bot_token from D1 settings or env.TELEGRAM_BOT_TOKEN / env.BOT_TOKEN)
+  app.post('/auth/telegram', async (c) => {
+    const env = getRuntimeEnv(workerEnv);
+    const repo = getRepository(env);
+    const body = (await c.req.json().catch(() => ({}))) as { initData?: string };
+    const initData =
+      body.initData ||
+      c.req.header('x-telegram-init-data') ||
+      c.req.header('authorization')?.replace(/^tma\s+/i, '') ||
+      '';
+
+    const botToken = await resolveBotToken(repo, env);
+    const adminClaimed = await repo.isAdminClaimed();
+
+    if (!botToken) {
+      return c.json(
+        {
+          ok: false,
+          setup_required: true,
+          admin_claimed: adminClaimed,
+          bot_configured: false,
+          error: adminClaimed
+            ? 'Bot authentication is not configured yet. Please sign in to /admin -> Bot Settings to add your Bot Token.'
+            : 'Bot authentication is not configured yet. Click Claim Admin to complete initial Bot Settings setup.',
+        },
+        200
+      );
+    }
+
+    if (!initData.trim()) {
+      return c.json(
+        {
+          ok: false,
+          setup_required: false,
+          admin_claimed: adminClaimed,
+          bot_configured: true,
+          error: 'Missing Telegram initData.',
+        },
+        401
+      );
+    }
+
+    const verified = await verifyTelegramInitData(initData, botToken);
+    if (!verified.ok || !verified.user) {
+      return c.json({ ok: false, error: verified.error || 'Telegram verification failed.' }, 401);
+    }
+
+    const user = await repo.upsertUser(verified.user);
+    if (user.is_banned === 1) {
+      return c.json({ ok: false, error: 'This account has been suspended.' }, 403);
+    }
+
+    const config = await repo.getPublicConfig(env);
+    const origin = resolveSiteOrigin(c.req.raw, env, config.site_url);
+    const isAdmin = isAdminTelegramId(user.tg_user_id, env.ADMIN_TG_IDS, user.role);
+
+    return c.json({
+      ok: true,
+      user,
+      is_admin: isAdmin,
+      is_preview: false,
+      auth_provider: 'telegram',
+      admin_claimed: adminClaimed,
+      bot_configured: true,
+      config: {
+        ...config,
+        bot_configured: true,
+        admin_claimed: adminClaimed,
+        detected_origin: origin,
+      },
+    });
+  });
+
+  // One-time atomic first-come Claim Admin route (permanently returns HTTP 403 once claimed)
+  app.post('/admin/claim', async (c) => {
+    const env = getRuntimeEnv(workerEnv);
+    const repo = getRepository(env);
+    const config = await repo.getPublicConfig(env);
+    const origin = resolveSiteOrigin(c.req.raw, env, config.site_url);
+    const reqOrigin = c.req.header('origin');
+    if (reqOrigin && reqOrigin !== origin && reqOrigin !== new URL(c.req.url).origin) {
+      return c.json({ error: 'Cross-origin request blocked.' }, 403);
+    }
+
+    const alreadyClaimed = await repo.isAdminClaimed();
+    if (alreadyClaimed) {
+      return c.json({ error: 'Admin has already been claimed.' }, 403);
+    }
+
+    const cookies = parseCookieHeader(c.req.header('cookie'));
+    const initData =
+      c.req.header('x-telegram-init-data') ||
+      c.req.header('authorization')?.replace(/^tma\s+/i, '') ||
+      '';
+    const botToken = await resolveBotToken(repo, env);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      initData?: string;
+      first_name?: string;
+    };
+    const effectiveInitData = initData.trim() || (body.initData || '').trim();
+
+    let claimActor: {
+      tg_user_id: string;
+      username: string | null;
+      first_name: string;
+      last_name: string | null;
+      photo_url: string | null;
+      start_param: string | null;
+    } | null = null;
+
+    if (effectiveInitData && botToken) {
+      const verified = await verifyTelegramInitData(effectiveInitData, botToken);
+      if (!verified.ok || !verified.user) {
+        return c.json({ error: verified.error || 'Telegram verification failed.' }, 401);
+      }
+      claimActor = verified.user;
+    } else if (cookies[SESSION_COOKIE_NAME]) {
+      const session = await verifySessionToken(cookies[SESSION_COOKIE_NAME], env);
+      if (session) {
+        const existing = await repo.getUserByTgId(session.uid);
+        if (existing) {
+          claimActor = {
+            tg_user_id: existing.tg_user_id,
+            username: existing.username,
+            first_name: existing.first_name,
+            last_name: existing.last_name,
+            photo_url: existing.photo_url,
+            start_param: null,
+          };
+        }
+      }
+    } else if (!botToken) {
+      // Allow initial owner setup before Bot Token is saved so they can open /admin -> Bot Settings
+      const label = (body.first_name || 'Owner').trim().slice(0, 60) || 'Owner';
+      claimActor = {
+        tg_user_id: 'owner_admin',
+        username: 'owner',
+        first_name: label,
+        last_name: null,
+        photo_url: null,
+        start_param: null,
+      };
+    }
+
+    if (!claimActor) {
+      return c.json(
+        { error: 'Please open this app inside Telegram or sign in with Google to claim admin.' },
+        401
+      );
+    }
+
+    const result = await repo.claimAdmin(claimActor);
+    if (!result.claimed || !result.admin_id) {
+      return c.json({ error: 'Admin has already been claimed.' }, 403);
+    }
+
+    const token = await signSessionToken(
+      { uid: result.admin_id, provider: 'admin' },
+      env,
+      60 * 60 * 12
+    );
+    const isHttps = origin.startsWith('https://');
+    c.header(
+      'Set-Cookie',
+      buildCookieHeader(ADMIN_SESSION_COOKIE_NAME, token, {
+        maxAge: 60 * 60 * 12,
+        path: '/',
+        isHttps,
+      })
+    );
+
+    return c.json({
+      ok: true,
+      claimed: true,
+      admin_id: result.admin_id,
+      user: result.user,
+      bot_configured: Boolean(botToken),
     });
   });
 
@@ -334,13 +605,11 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
         last_name: from.last_name ? String(from.last_name).slice(0, 80) : null,
         photo_url: null,
         start_param: referrerId,
-        is_preview: false,
       });
     }
 
     if (text.startsWith('/start') && chatId !== undefined) {
-      const storedBotToken = await repo.getSettingValue('bot_token');
-      const botToken = (await decryptSecret(storedBotToken, env)) || env.BOT_TOKEN || '';
+      const botToken = await resolveBotToken(repo, env);
       const config = await repo.getPublicConfig(env);
       const origin = resolveSiteOrigin(c.req.raw, env, config.site_url);
 
@@ -387,9 +656,10 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
     const adminSession = await verifySessionToken(cookies[ADMIN_SESSION_COOKIE_NAME], env);
     const authenticated = Boolean(adminSession && adminSession.provider === 'admin');
 
-    const storedBotToken = await repo.getSettingValue('bot_token');
-    const botToken = (await decryptSecret(storedBotToken, env)) || env.BOT_TOKEN || '';
-    const allowPreview = env.NODE_ENV !== 'production' || env.DEV_PREVIEW_AUTH === 'true';
+    const [botToken, adminClaimed] = await Promise.all([
+      resolveBotToken(repo, env),
+      repo.isAdminClaimed(),
+    ]);
 
     let canTelegramUnlock = false;
     const initData =
@@ -397,23 +667,28 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
       c.req.header('authorization')?.replace(/^tma\s+/i, '') ||
       '';
 
-    if (initData.trim()) {
+    if (initData.trim() && botToken) {
       const verified = await verifyTelegramInitData(initData, botToken);
       if (verified.ok && verified.user) {
+        const existing = await repo.getUserByTgId(verified.user.tg_user_id);
         canTelegramUnlock = isAdminTelegramId(
           verified.user.tg_user_id,
           env.ADMIN_TG_IDS,
-          allowPreview,
-          false
+          existing?.role
         );
       }
-    } else if (allowPreview) {
-      canTelegramUnlock = isAdminTelegramId(
-        PREVIEW_USER.tg_user_id,
-        env.ADMIN_TG_IDS,
-        allowPreview,
-        true
-      );
+    } else if (cookies[SESSION_COOKIE_NAME]) {
+      const session = await verifySessionToken(cookies[SESSION_COOKIE_NAME], env);
+      if (session) {
+        const existing = await repo.getUserByTgId(session.uid);
+        if (existing) {
+          canTelegramUnlock = isAdminTelegramId(
+            existing.tg_user_id,
+            env.ADMIN_TG_IDS,
+            existing.role
+          );
+        }
+      }
     }
 
     return c.json({
@@ -421,6 +696,8 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
       admin_id: authenticated ? adminSession?.uid : null,
       passcode_configured: Boolean(env.ADMIN_PASSWORD?.trim()),
       can_telegram_unlock: canTelegramUnlock,
+      admin_claimed: adminClaimed,
+      bot_configured: Boolean(botToken),
     });
   });
 
@@ -439,9 +716,8 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
       method?: 'password' | 'telegram';
     };
 
-    const storedBotToken = await repo.getSettingValue('bot_token');
-    const botToken = (await decryptSecret(storedBotToken, env)) || env.BOT_TOKEN || '';
-    const allowPreview = env.NODE_ENV !== 'production' || env.DEV_PREVIEW_AUTH === 'true';
+    const botToken = await resolveBotToken(repo, env);
+    const cookies = parseCookieHeader(c.req.header('cookie'));
 
     let verifiedAdminId: string | null = null;
 
@@ -457,29 +733,36 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
       if (!constantTimeEqual(body.password.trim(), expectedPassword)) {
         return c.json({ error: 'Invalid admin password.' }, 401);
       }
+      const savedAdminId = (await repo.getSettingValue('admin_tg_id')) || '';
       const primaryAdminId =
+        savedAdminId.trim() ||
         (env.ADMIN_TG_IDS || '').split(',').map((s) => s.trim()).find(Boolean) ||
-        PREVIEW_USER.tg_user_id;
+        'owner_admin';
       verifiedAdminId = primaryAdminId;
     } else {
-      // Path B: Telegram WebApp initData admin verification (or dev preview unlock)
+      // Path B: Verified Telegram WebApp initData or Google session admin check
       const initData =
         c.req.header('x-telegram-init-data') ||
         c.req.header('authorization')?.replace(/^tma\s+/i, '') ||
         '';
 
-      if (initData.trim()) {
+      if (initData.trim() && botToken) {
         const verified = await verifyTelegramInitData(initData, botToken);
         if (!verified.ok || !verified.user) {
           return c.json({ error: verified.error || 'Telegram verification failed.' }, 401);
         }
-        if (isAdminTelegramId(verified.user.tg_user_id, env.ADMIN_TG_IDS, allowPreview, false)) {
-          await repo.upsertUser(verified.user);
-          verifiedAdminId = verified.user.tg_user_id;
+        const upserted = await repo.upsertUser(verified.user);
+        if (isAdminTelegramId(upserted.tg_user_id, env.ADMIN_TG_IDS, upserted.role)) {
+          verifiedAdminId = upserted.tg_user_id;
         }
-      } else if (allowPreview && isAdminTelegramId(PREVIEW_USER.tg_user_id, env.ADMIN_TG_IDS, allowPreview, true)) {
-        await repo.upsertUser(PREVIEW_USER);
-        verifiedAdminId = PREVIEW_USER.tg_user_id;
+      } else if (cookies[SESSION_COOKIE_NAME]) {
+        const session = await verifySessionToken(cookies[SESSION_COOKIE_NAME], env);
+        if (session) {
+          const existing = await repo.getUserByTgId(session.uid);
+          if (existing && isAdminTelegramId(existing.tg_user_id, env.ADMIN_TG_IDS, existing.role)) {
+            verifiedAdminId = existing.tg_user_id;
+          }
+        }
       }
     }
 
@@ -497,7 +780,6 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
         last_name: null,
         photo_url: null,
         start_param: null,
-        is_preview: false,
       });
     }
 
@@ -777,6 +1059,10 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
     if (
       path === '/api/health' ||
       path === '/api/branding' ||
+      path === '/api/tasks/public' ||
+      path === '/api/bootstrap' ||
+      path === '/api/auth/telegram' ||
+      path === '/api/admin/claim' ||
       path.startsWith('/api/media/') ||
       path === '/api/bot/webhook' ||
       path === '/api/webhooks/takapay' ||
@@ -822,7 +1108,6 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
           last_name: null,
           photo_url: null,
           start_param: null,
-          is_preview: false,
         });
       }
       c.set('env', env);
@@ -840,16 +1125,27 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
       c.req.header('authorization')?.replace(/^tma\s+/i, '') ||
       '';
 
-    const storedBotToken = await repo.getSettingValue('bot_token');
-    const botToken = (await decryptSecret(storedBotToken, env)) || env.BOT_TOKEN || '';
-    const allowPreview = env.NODE_ENV !== 'production' || env.DEV_PREVIEW_AUTH === 'true';
+    const botToken = await resolveBotToken(repo, env);
     const sessionCookie = cookies[SESSION_COOKIE_NAME];
 
     let user: UserRecord | null = null;
-    let isPreview = false;
-    let authProvider: 'telegram' | 'google' | 'preview' = 'telegram';
+    let authProvider: 'telegram' | 'google' = 'telegram';
 
     if (initData.trim()) {
+      if (!botToken) {
+        const adminClaimed = await repo.isAdminClaimed();
+        return c.json(
+          {
+            error: adminClaimed
+              ? 'Bot token is not configured yet. Sign in to /admin -> Bot Settings.'
+              : 'Bot token is not configured yet. Claim Admin to configure your Bot Token.',
+            setup_required: !adminClaimed,
+            admin_claimed: adminClaimed,
+            bot_configured: false,
+          },
+          401
+        );
+      }
       const verified = await verifyTelegramInitData(initData, botToken);
       if (!verified.ok || !verified.user) {
         return c.json({ error: verified.error || 'Telegram authentication failed.' }, 401);
@@ -877,18 +1173,19 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
       }
     }
 
-    if (!user && allowPreview) {
-      const refHeader = c.req.header('x-referral-id') || '';
-      user = await repo.upsertUser({
-        ...PREVIEW_USER,
-        start_param: isValidTgId(refHeader) ? refHeader : null,
-      });
-      isPreview = true;
-      authProvider = 'preview';
-    }
-
     if (!user) {
-      return c.json({ error: 'Please open this app in Telegram or sign in with Google.' }, 401);
+      const adminClaimed = await repo.isAdminClaimed();
+      return c.json(
+        {
+          error: !botToken && !adminClaimed
+            ? 'Initial setup required. Claim Admin to open Bot Settings and connect your Telegram Bot.'
+            : 'Please open this app in Telegram or sign in with Google.',
+          setup_required: !botToken && !adminClaimed,
+          admin_claimed: adminClaimed,
+          bot_configured: Boolean(botToken),
+        },
+        401
+      );
     }
 
     if (user.is_banned === 1) {
@@ -897,13 +1194,13 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
 
     const isAdmin =
       Boolean(adminSessionUid) ||
-      isAdminTelegramId(user.tg_user_id, env.ADMIN_TG_IDS, allowPreview, isPreview);
+      isAdminTelegramId(user.tg_user_id, env.ADMIN_TG_IDS, user.role);
 
     c.set('env', env);
     c.set('repo', repo);
     c.set('user', user);
     c.set('isAdmin', isAdmin);
-    c.set('isPreview', isPreview);
+    c.set('isPreview', false);
     c.set('authProvider', authProvider);
     c.set('adminSessionUid', adminSessionUid);
     return next();
@@ -913,15 +1210,23 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
   app.get('/auth/me', async (c) => {
     const repo = c.get('repo');
     const env = c.get('env');
-    const config = await repo.getPublicConfig(env);
+    const [config, adminClaimed, botToken] = await Promise.all([
+      repo.getPublicConfig(env),
+      repo.isAdminClaimed(),
+      resolveBotToken(repo, env),
+    ]);
     const origin = resolveSiteOrigin(c.req.raw, env, config.site_url);
     return c.json({
       user: c.get('user'),
       is_admin: c.get('isAdmin'),
-      is_preview: c.get('isPreview'),
+      is_preview: false,
       auth_provider: c.get('authProvider'),
+      admin_claimed: adminClaimed,
+      bot_configured: Boolean(botToken),
       config: {
         ...config,
+        admin_claimed: adminClaimed,
+        bot_configured: Boolean(botToken),
         detected_origin: origin,
       },
     });
@@ -1108,9 +1413,8 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
       return c.json({ error: 'Channel ID or @username is missing for this task.' }, 400);
     }
 
-    const storedBotToken = await repo.getSettingValue('bot_token');
-    const botToken = (await decryptSecret(storedBotToken, env)) || env.BOT_TOKEN || '';
-    if (!botToken.trim()) {
+    const botToken = await resolveBotToken(repo, env);
+    if (!botToken) {
       return c.json({ error: 'Bot token is not configured yet in Admin Settings.' }, 400);
     }
 
@@ -1499,9 +1803,8 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
       await repo.upsertSetting('bot_token', encrypted, true, actor);
     }
 
-    const storedBotToken = await repo.getSettingValue('bot_token');
-    const botToken = (await decryptSecret(storedBotToken, env)) || env.BOT_TOKEN || '';
-    if (!botToken.trim()) {
+    const botToken = await resolveBotToken(repo, env);
+    if (!botToken) {
       return c.json({ error: 'Enter and save your Telegram Bot Token first.' }, 400);
     }
 
@@ -1812,7 +2115,7 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
           const decrypted = await decryptSecret(item.value, env);
           const envFallback =
             item.key === 'bot_token'
-              ? env.BOT_TOKEN
+              ? env.TELEGRAM_BOT_TOKEN || env.BOT_TOKEN
               : item.key === 'payment_gateway_api_key'
               ? env.PAYMENT_GATEWAY_API_KEY
               : item.key === 'google_client_secret'

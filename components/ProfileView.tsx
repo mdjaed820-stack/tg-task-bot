@@ -76,7 +76,7 @@ export function ProfileView() {
   return (
     <div className="space-y-6">
       {/* Profile Identity Header */}
-      <section className="rounded-2xl border border-white/10 bg-white/[0.03] backdrop-blur-sm p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+      <section className="rounded-2xl border border-white/10 bg-[#0f111a] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
         <div className="flex items-center gap-4 min-w-0">
           <div className="w-16 h-16 rounded-2xl overflow-hidden border border-white/15 bg-[#0b0d14] shrink-0">
             <img
@@ -144,7 +144,7 @@ export function ProfileView() {
 
       {/* Referral Card + Stats Split */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        <section className="lg:col-span-7 rounded-2xl border border-white/10 bg-white/[0.03] backdrop-blur-sm p-5 sm:p-6 flex flex-col justify-between gap-4">
+        <section className="lg:col-span-7 rounded-2xl border border-white/10 bg-[#0f111a] p-5 sm:p-6 flex flex-col justify-between gap-4">
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-base font-semibold text-zinc-100">Invite & earn</h2>
@@ -187,7 +187,7 @@ export function ProfileView() {
           </div>
         </section>
 
-        <section className="lg:col-span-5 rounded-2xl border border-white/10 bg-white/[0.03] backdrop-blur-sm p-5 sm:p-6 flex flex-col justify-between gap-4">
+        <section className="lg:col-span-5 rounded-2xl border border-white/10 bg-[#0f111a] p-5 sm:p-6 flex flex-col justify-between gap-4">
           <h2 className="text-base font-semibold text-zinc-100">Task stats</h2>
           <div className="grid grid-cols-2 gap-x-6 gap-y-5">
             <div className="border-t border-white/10 pt-3">
@@ -219,7 +219,7 @@ export function ProfileView() {
       </div>
 
       {/* History Tabs */}
-      <section className="rounded-2xl border border-white/10 bg-white/[0.03] backdrop-blur-sm overflow-hidden">
+      <section className="rounded-2xl border border-white/10 bg-[#0f111a] overflow-hidden">
         <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between gap-4 flex-wrap">
           <div className="flex items-center gap-1 p-1 rounded-lg bg-[#0b0d14] border border-white/10">
             {(
