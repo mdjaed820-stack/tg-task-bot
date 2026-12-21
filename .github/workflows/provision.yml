@@ -92,8 +92,8 @@ jobs:
           fi
           echo "::add-mask::${JOB_TOKEN_INPUT}"
 
-          if [ -z "$WORKER_NAME" ] || [ -z "$CUSTOM_DOMAIN" ] || [ -z "$D1_NAME" ]; then
-            echo "deploy-context response missing worker_name, custom_domain, or d1_database_name." > "$ERROR_FILE"
+          if [ -z "$WORKER_NAME" ] || [ -z "$D1_NAME" ]; then
+            echo "deploy-context response missing worker_name or d1_database_name." > "$ERROR_FILE"
             exit 1
           fi
 
@@ -173,14 +173,31 @@ jobs:
           node -e '
             const fs = require("fs");
             const tpl = fs.readFileSync("wrangler.template.toml", "utf8");
-            const rendered = tpl
+            const customDomain = (process.env.CUSTOM_DOMAIN || "").trim().toLowerCase();
+            let rendered = tpl
               .replaceAll("__WORKER_NAME__", process.env.WORKER_NAME || "")
-              .replaceAll("__CUSTOM_DOMAIN__", process.env.CUSTOM_DOMAIN || "")
+              .replaceAll("__CUSTOM_DOMAIN__", customDomain)
               .replaceAll("__D1_NAME__", process.env.D1_NAME || "")
               .replaceAll("__D1_ID__", process.env.D1_DATABASE_ID || "")
               .replaceAll("__DEPLOYMENT_ID__", process.env.DEPLOYMENT_ID || "")
               .replaceAll("__R2_PREFIX__", process.env.R2_PREFIX || "")
               .replaceAll("__MASTER_R2_BUCKET__", process.env.MASTER_R2_BUCKET || "");
+
+            if (customDomain && !customDomain.endsWith(".workers.dev")) {
+              const routeLine = `routes = [{ pattern = "${customDomain}/*", zone_name = "${customDomain}" }]`;
+              const firstSection = rendered.search(/^\s*\[/m);
+              if (firstSection >= 0) {
+                rendered =
+                  rendered.slice(0, firstSection).trimEnd() +
+                  "\n" +
+                  routeLine +
+                  "\n\n" +
+                  rendered.slice(firstSection);
+              } else {
+                rendered = rendered.trimEnd() + "\n" + routeLine + "\n";
+              }
+            }
+
             const leftover = rendered.match(/__[A-Z0-9_]+__/g);
             if (leftover) {
               console.error("Unresolved placeholders:", leftover);
