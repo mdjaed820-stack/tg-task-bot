@@ -142,6 +142,47 @@ jobs:
             exit 1
           }
 
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const outDir = path.resolve("out");
+            fs.rmSync(outDir, { recursive: true, force: true });
+            fs.mkdirSync(outDir, { recursive: true });
+            if (fs.existsSync("public")) {
+              fs.cpSync("public", outDir, { recursive: true });
+            }
+            const nextStatic = path.join(".next", "static");
+            if (fs.existsSync(nextStatic)) {
+              const destStatic = path.join(outDir, "_next", "static");
+              fs.mkdirSync(destStatic, { recursive: true });
+              fs.cpSync(nextStatic, destStatic, { recursive: true });
+            }
+            const serverApp = path.join(".next", "server", "app");
+            function copyStaticPages(src, dst) {
+              if (!fs.existsSync(src)) return;
+              for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+                const srcPath = path.join(src, entry.name);
+                const dstPath = path.join(dst, entry.name);
+                if (entry.isDirectory()) {
+                  if (entry.name === "api" || entry.name === "go") continue;
+                  copyStaticPages(srcPath, dstPath);
+                } else if (entry.name.endsWith(".html") || entry.name.endsWith(".rsc")) {
+                  fs.mkdirSync(dst, { recursive: true });
+                  fs.copyFileSync(srcPath, dstPath);
+                }
+              }
+            }
+            copyStaticPages(serverApp, outDir);
+            const notFound = path.join(outDir, "_not-found.html");
+            const fourOhFour = path.join(outDir, "404.html");
+            if (fs.existsSync(notFound) && !fs.existsSync(fourOhFour)) {
+              fs.copyFileSync(notFound, fourOhFour);
+            }
+          ' || {
+            echo "Failed to assemble static assets into out/." > "$ERROR_FILE"
+            exit 1
+          }
+
       - name: Step 3 — Provision client D1 database, render wrangler.toml, and apply migrations
         id: d1
         run: |
