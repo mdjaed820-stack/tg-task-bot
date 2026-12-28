@@ -37,8 +37,11 @@ function buildPublicConfigFromMap(
     const parsed = val !== undefined ? Number(val) : NaN;
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
   };
-  const gwUrl = map.get('payment_gateway_url') || env.PAYMENT_GATEWAY_URL || '';
-  const gwKey = map.get('payment_gateway_api_key') || env.PAYMENT_GATEWAY_API_KEY || '';
+  const tpEnabled = map.get('takapulse_enabled') === '1';
+  const tpUrl = (map.get('takapulse_base_url') || env.TAKAPULSE_BASE_URL || '').trim();
+  const tpKey = (map.get('takapulse_brand_key') || env.TAKAPULSE_BRAND_KEY || '').trim();
+  const gwUrl = (map.get('payment_gateway_url') || env.PAYMENT_GATEWAY_URL || '').trim();
+  const gwKey = (map.get('payment_gateway_api_key') || env.PAYMENT_GATEWAY_API_KEY || '').trim();
   const depositAddr = map.get('bep20_deposit_address') || env.BEP20_DEPOSIT_ADDRESS || '';
   const botUsername =
     map.get('bot_username') || env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME || 'TaskBotApp';
@@ -68,7 +71,7 @@ function buildPublicConfigFromMap(
       support_handle: supportHandle,
       bot_username: botUsername,
       bep20_deposit_address: depositAddr,
-      takapay_configured: Boolean(gwUrl.trim() && gwKey.trim()),
+      takapay_configured: (tpEnabled && Boolean(tpUrl && tpKey)) || Boolean(gwUrl && gwKey),
       site_name: siteName,
       site_tagline: siteTagline,
       site_logo_url: siteLogoUrl,
@@ -991,6 +994,13 @@ export class D1TaskBotRepository implements TaskBotRepository {
       .prepare(`SELECT * FROM deposits WHERE id = ? LIMIT 1`)
       .bind(Number(res.meta.last_row_id))
       .first<DepositRecord>()) as DepositRecord;
+  }
+
+  async getDepositByProviderPaymentId(providerPaymentId: string): Promise<DepositRecord | null> {
+    return this.db
+      .prepare(`SELECT * FROM deposits WHERE provider_payment_id = ? LIMIT 1`)
+      .bind(providerPaymentId)
+      .first<DepositRecord>();
   }
 
   async listDeposits(tgUserId?: string): Promise<DepositRecord[]> {

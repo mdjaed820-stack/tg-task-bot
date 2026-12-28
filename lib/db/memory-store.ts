@@ -62,6 +62,9 @@ function createInitialState(): MemoryState {
     ['support_handle', 'TaskBotSupport', 0],
     ['bot_username', 'TaskBotApp', 0],
     ['bep20_deposit_address', '', 0],
+    ['takapulse_enabled', '0', 0],
+    ['takapulse_base_url', '', 0],
+    ['takapulse_brand_key', '', 1],
     ['payment_gateway_url', '', 0],
     ['payment_gateway_api_key', '', 1],
     ['bot_token', '', 1],
@@ -776,6 +779,13 @@ export class MemoryTaskBotRepository implements TaskBotRepository {
     return { ...deposit };
   }
 
+  async getDepositByProviderPaymentId(providerPaymentId: string): Promise<DepositRecord | null> {
+    for (const d of getState().deposits.values()) {
+      if (d.provider_payment_id === providerPaymentId) return { ...d };
+    }
+    return null;
+  }
+
   async listDeposits(tgUserId?: string): Promise<DepositRecord[]> {
     const state = getState();
     return Array.from(state.deposits.values())
@@ -970,9 +980,12 @@ export class MemoryTaskBotRepository implements TaskBotRepository {
       const parsed = val !== null ? Number(val) : NaN;
       return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
     };
-    const gwUrl = (await this.getSettingValue('payment_gateway_url')) || env.PAYMENT_GATEWAY_URL || '';
+    const tpEnabled = (await this.getSettingValue('takapulse_enabled')) === '1';
+    const tpUrl = ((await this.getSettingValue('takapulse_base_url')) || env.TAKAPULSE_BASE_URL || '').trim();
+    const tpKey = ((await this.getSettingValue('takapulse_brand_key')) || env.TAKAPULSE_BRAND_KEY || '').trim();
+    const gwUrl = ((await this.getSettingValue('payment_gateway_url')) || env.PAYMENT_GATEWAY_URL || '').trim();
     const gwKey =
-      (await this.getSettingValue('payment_gateway_api_key')) || env.PAYMENT_GATEWAY_API_KEY || '';
+      ((await this.getSettingValue('payment_gateway_api_key')) || env.PAYMENT_GATEWAY_API_KEY || '').trim();
     const depositAddr =
       (await this.getSettingValue('bep20_deposit_address')) || env.BEP20_DEPOSIT_ADDRESS || '';
     const botUsername =
@@ -1008,7 +1021,7 @@ export class MemoryTaskBotRepository implements TaskBotRepository {
       support_handle: supportHandle,
       bot_username: botUsername,
       bep20_deposit_address: depositAddr,
-      takapay_configured: Boolean(gwUrl.trim() && gwKey.trim()),
+      takapay_configured: (tpEnabled && Boolean(tpUrl && tpKey)) || Boolean(gwUrl && gwKey),
       site_name: siteName,
       site_tagline: siteTagline,
       site_logo_url: siteLogoUrl,

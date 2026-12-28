@@ -58,6 +58,8 @@ export interface TaskBotEnv {
   BOT_TOKEN?: string;
   ADMIN_TG_IDS?: string;
   ADMIN_PASSWORD?: string;
+  TAKAPULSE_BASE_URL?: string;
+  TAKAPULSE_BRAND_KEY?: string;
   PAYMENT_GATEWAY_URL?: string;
   PAYMENT_GATEWAY_API_KEY?: string;
   BEP20_DEPOSIT_ADDRESS?: string;
@@ -211,6 +213,7 @@ export interface TaskBotRepository {
 
   // Deposits
   createDeposit(input: CreateDepositInput): Promise<DepositRecord>;
+  getDepositByProviderPaymentId(providerPaymentId: string): Promise<DepositRecord | null>;
   listDeposits(tgUserId?: string): Promise<DepositRecord[]>;
   confirmDepositByTxHash(
     tgUserId: string,

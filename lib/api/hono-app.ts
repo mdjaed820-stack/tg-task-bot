@@ -43,6 +43,7 @@ import {
   resolveSiteOrigin,
   SESSION_COOKIE_NAME,
 } from '../oauth';
+import releasesFeed from '../../src/data/releases.json';
 
 type Variables = {
   env: TaskBotEnv;
@@ -58,6 +59,63 @@ async function resolveBotToken(repo: TaskBotRepository, env: TaskBotEnv): Promis
   const stored = await repo.getSettingValue('bot_token');
   const decrypted = await decryptSecret(stored, env);
   return (decrypted || env.TELEGRAM_BOT_TOKEN || env.BOT_TOKEN || '').trim();
+}
+
+async function resolveTakaPulseConfig(
+  repo: TaskBotRepository,
+  env: TaskBotEnv
+): Promise<{
+  enabled: boolean;
+  baseUrl: string;
+  brandKey: string;
+  usingLegacy: boolean;
+}> {
+  const [rawEnabled, rawBaseUrl, rawBrandKey, rawLegacyUrl, rawLegacyKey] = await Promise.all([
+    repo.getSettingValue('takapulse_enabled'),
+    repo.getSettingValue('takapulse_base_url'),
+    repo.getSettingValue('takapulse_brand_key'),
+    repo.getSettingValue('payment_gateway_url'),
+    repo.getSettingValue('payment_gateway_api_key'),
+  ]);
+
+  const tpBaseUrl = (rawBaseUrl || env.TAKAPULSE_BASE_URL || '').trim().replace(/\/+$/, '');
+  const tpBrandKey = (
+    (await decryptSecret(rawBrandKey, env)) ||
+    env.TAKAPULSE_BRAND_KEY ||
+    ''
+  ).trim();
+
+  if (rawEnabled === '1') {
+    return {
+      enabled: true,
+      baseUrl: tpBaseUrl,
+      brandKey: tpBrandKey,
+      usingLegacy: false,
+    };
+  }
+
+  const legacyUrl = (rawLegacyUrl || env.PAYMENT_GATEWAY_URL || '').trim().replace(/\/+$/, '');
+  const legacyKey = (
+    (await decryptSecret(rawLegacyKey, env)) ||
+    env.PAYMENT_GATEWAY_API_KEY ||
+    ''
+  ).trim();
+
+  if (rawEnabled !== '1' && legacyUrl && legacyKey) {
+    return {
+      enabled: true,
+      baseUrl: legacyUrl,
+      brandKey: legacyKey,
+      usingLegacy: true,
+    };
+  }
+
+  return {
+    enabled: false,
+    baseUrl: tpBaseUrl,
+    brandKey: tpBrandKey,
+    usingLegacy: false,
+  };
 }
 
 const taskTypeEnum = z.enum(['auto_join', 'view_redirect', 'manual_ss']);
@@ -146,6 +204,12 @@ const adminSettingsSchema = z.object({
   google_login_enabled: z.union([z.boolean(), z.enum(['true', 'false'])]).optional(),
   google_client_id: z.string().trim().max(240).optional(),
   google_client_secret: z.string().trim().max(240).optional(),
+});
+
+const takaPulseSettingsSchema = z.object({
+  takapulse_enabled: z.union([z.boolean(), z.enum(['1', '0', 'true', 'false'])]),
+  takapulse_base_url: z.string().trim().max(300).optional().default(''),
+  takapulse_brand_key: z.string().trim().max(300).optional().default(''),
 });
 
 const brandingUploadSchema = z.object({
@@ -240,6 +304,22 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
 
   // Public health endpoint
   app.get('/health', (c) => c.json({ ok: true }));
+
+  // Public ZxStudio-compatible release notes feed (CORS enabled, 5-min cache)
+  app.options('/releases', (c) => {
+    c.header('Access-Control-Allow-Origin', '*');
+    c.header('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    c.header('Access-Control-Allow-Headers', 'Content-Type');
+    c.header('Cache-Control', 'public, max-age=300');
+    return c.body(null, 204);
+  });
+
+  app.get('/releases', (c) => {
+    c.header('Access-Control-Allow-Origin', '*');
+    c.header('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    c.header('Cache-Control', 'public, max-age=300');
+    return c.json(releasesFeed);
+  });
 
   // Public site branding & auth capabilities (no auth required)
   app.get('/branding', async (c) => {
@@ -1003,17 +1083,26 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
     return c.json({ ok: true });
   });
 
-  // TakaPay / TakaPulse payment webhook (server-to-server)
-  app.post('/webhooks/takapay', async (c) => {
+  // TakaPulse / TakaPay payment webhook (server-to-server)
+  const handlePaymentWebhook = async (c: import('hono').Context<{ Variables: Variables }>) => {
     const env = getRuntimeEnv(workerEnv);
     const repo = getRepository(env);
-    const storedKey = await repo.getSettingValue('payment_gateway_api_key');
-    const expectedKey =
-      (await decryptSecret(storedKey, env)) || env.PAYMENT_GATEWAY_API_KEY || '';
-    const receivedKey =
+    const [storedBrandKey, storedLegacyKey] = await Promise.all([
+      repo.getSettingValue('takapulse_brand_key'),
+      repo.getSettingValue('payment_gateway_api_key'),
+    ]);
+    const takaPulseKey =
+      (await decryptSecret(storedBrandKey, env)) || env.TAKAPULSE_BRAND_KEY || '';
+    const legacyKey =
+      (await decryptSecret(storedLegacyKey, env)) || env.PAYMENT_GATEWAY_API_KEY || '';
+    const expectedKey = (takaPulseKey || legacyKey).trim();
+    const receivedKey = (
+      c.req.header('x-brand-key') ||
+      c.req.header('brand-key') ||
       c.req.header('x-api-key') ||
       c.req.header('authorization')?.replace(/^Bearer\s+/i, '') ||
-      '';
+      ''
+    ).trim();
 
     if (!expectedKey || !receivedKey || !constantTimeEqual(receivedKey, expectedKey)) {
       return c.json({ error: 'Unauthorized webhook caller.' }, 401);
@@ -1022,15 +1111,24 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
     const body = (await c.req.json().catch(() => null)) as {
       payment_id?: string | number;
       id?: string | number;
+      order_id?: string | number;
       status?: string;
       tx_hash?: string | null;
       data?: {
         payment_id?: string | number;
+        id?: string | number;
+        order_id?: string | number;
         status?: string;
         tx_hash?: string | null;
       };
     } | null;
-    const paymentId = body?.payment_id || body?.id || body?.data?.payment_id;
+    const paymentId =
+      body?.payment_id ||
+      body?.id ||
+      body?.data?.payment_id ||
+      body?.data?.id ||
+      body?.order_id ||
+      body?.data?.order_id;
     const status = String(body?.status || body?.data?.status || '').toLowerCase();
     const txHash = body?.tx_hash || body?.data?.tx_hash || null;
 
@@ -1038,8 +1136,7 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
       return c.json({ error: 'Missing payment_id.' }, 400);
     }
 
-    const deposits = await repo.listDeposits();
-    const match = deposits.find((d) => d.provider_payment_id === String(paymentId));
+    const match = await repo.getDepositByProviderPaymentId(String(paymentId));
     if (!match) {
       return c.json({ error: 'Deposit record not found.' }, 404);
     }
@@ -1051,13 +1148,17 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
     }
 
     return c.json({ received: true });
-  });
+  };
+
+  app.post('/webhooks/takapulse', handlePaymentWebhook);
+  app.post('/webhooks/takapay', handlePaymentWebhook);
 
   // Auth middleware for interactive Mini App & Admin endpoints
   app.use('*', async (c, next) => {
     const path = c.req.path;
     if (
       path === '/api/health' ||
+      path === '/api/releases' ||
       path === '/api/branding' ||
       path === '/api/tasks/public' ||
       path === '/api/bootstrap' ||
@@ -1065,6 +1166,7 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
       path === '/api/admin/claim' ||
       path.startsWith('/api/media/') ||
       path === '/api/bot/webhook' ||
+      path === '/api/webhooks/takapulse' ||
       path === '/api/webhooks/takapay' ||
       path === '/api/auth/google' ||
       path === '/api/auth/google/callback' ||
@@ -1600,31 +1702,28 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
       return c.json({ error: `Minimum deposit is ${config.min_deposit_usdt.toFixed(2)} USDT.` }, 400);
     }
 
-    const gwUrl = (
-      (await repo.getSettingValue('payment_gateway_url')) ||
-      env.PAYMENT_GATEWAY_URL ||
-      ''
-    ).replace(/\/+$/, '');
-    const storedGwKey = await repo.getSettingValue('payment_gateway_api_key');
-    const gwKey =
-      (await decryptSecret(storedGwKey, env)) ||
-      env.PAYMENT_GATEWAY_API_KEY ||
-      '';
-
-    if (gwUrl && gwKey) {
+    const tp = await resolveTakaPulseConfig(repo, env);
+    if (tp.enabled) {
+      if (!tp.baseUrl || !tp.brandKey) {
+        return c.json(
+          { error: 'TakaPulse is enabled, but App Base URL or Brand Key is missing in Admin Settings.' },
+          400
+        );
+      }
       const allowHttpLocal = env.NODE_ENV !== 'production';
-      if (!isSafeGatewayUrl(gwUrl, allowHttpLocal)) {
+      if (!isSafeGatewayUrl(tp.baseUrl, allowHttpLocal)) {
         return c.json({ error: 'Payment gateway URL is not allowed.' }, 400);
       }
 
       const origin = resolveSiteOrigin(c.req.raw, env, config.site_url);
       try {
         const orderRef = `tb_${user.tg_user_id}_${Date.now()}`;
-        const response = await fetch(`${gwUrl}/api/v1/payment/create`, {
+        const response = await fetch(`${tp.baseUrl}/api/v1/payment/create`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'X-API-Key': gwKey,
+            'X-API-Key': tp.brandKey,
+            'X-Brand-Key': tp.brandKey,
           },
           body: JSON.stringify({
             amount,
@@ -1632,10 +1731,11 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
             order_id: orderRef,
             customer_id: user.tg_user_id,
             customer_name: user.first_name,
-            webhook_url: `${origin}/api/webhooks/takapay`,
+            webhook_url: `${origin}/api/webhooks/takapulse`,
             callback_url: `${origin}/wallet`,
             description: `${config.site_name} wallet deposit (${amount} USDT)`,
           }),
+          signal: AbortSignal.timeout(12000),
         });
 
         const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
@@ -1671,9 +1771,9 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
           meta_json: JSON.stringify({ order_id: orderRef }),
         });
 
-        return c.json({ deposit, mode: 'takapay_live' }, 201);
+        return c.json({ deposit, mode: tp.usingLegacy ? 'takapay_live' : 'takapulse_live' }, 201);
       } catch (err) {
-        return c.json({ error: errorMessage(err, 'Unable to reach TakaPay gateway.') }, 502);
+        return c.json({ error: errorMessage(err, 'Unable to reach TakaPulse payment gateway.') }, 502);
       }
     }
 
@@ -2102,6 +2202,76 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
     }
   });
 
+  // ---- Admin TakaPulse Payment Gateway Settings ----
+  app.get('/admin/payment-settings', async (c) => {
+    const repo = c.get('repo');
+    const env = c.get('env');
+    const [rawEnabled, rawBaseUrl, rawBrandKey, siteUrlVal] = await Promise.all([
+      repo.getSettingValue('takapulse_enabled'),
+      repo.getSettingValue('takapulse_base_url'),
+      repo.getSettingValue('takapulse_brand_key'),
+      repo.getSettingValue('site_url'),
+    ]);
+
+    const decryptedKey = await decryptSecret(rawBrandKey, env);
+    const effectiveBaseUrl = (rawBaseUrl || env.TAKAPULSE_BASE_URL || '').trim().replace(/\/+$/, '');
+    const hasBrandKey = Boolean((decryptedKey || env.TAKAPULSE_BRAND_KEY || '').trim());
+    const detectedOrigin = resolveSiteOrigin(c.req.raw, env, siteUrlVal);
+
+    return c.json({
+      takapulse_enabled: rawEnabled === '1',
+      takapulse_base_url: effectiveBaseUrl,
+      has_brand_key: hasBrandKey,
+      webhook_url: `${detectedOrigin}/api/webhooks/takapulse`,
+    });
+  });
+
+  app.post('/admin/payment-settings', async (c) => {
+    const repo = c.get('repo');
+    const env = c.get('env');
+    const actor = c.get('user').tg_user_id;
+    const parsed = takaPulseSettingsSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json(
+        { error: parsed.error.issues[0]?.message || 'Invalid TakaPulse payment settings.' },
+        400
+      );
+    }
+
+    const enabled =
+      parsed.data.takapulse_enabled === true ||
+      parsed.data.takapulse_enabled === '1' ||
+      parsed.data.takapulse_enabled === 'true';
+    const normalizedBaseUrl = parsed.data.takapulse_base_url.trim().replace(/\/+$/, '');
+
+    if (
+      normalizedBaseUrl !== '' &&
+      !isSafeGatewayUrl(normalizedBaseUrl, env.NODE_ENV !== 'production')
+    ) {
+      return c.json({ error: 'App Base URL must be a valid public HTTPS URL.' }, 400);
+    }
+
+    await repo.upsertSetting('takapulse_enabled', enabled ? '1' : '0', false, actor);
+    await repo.upsertSetting('takapulse_base_url', normalizedBaseUrl, false, actor);
+
+    const newKey = parsed.data.takapulse_brand_key.trim();
+    if (newKey && !newKey.includes('••')) {
+      const encrypted = await encryptSecret(newKey, env);
+      await repo.upsertSetting('takapulse_brand_key', encrypted, true, actor);
+    }
+
+    const storedKey = await repo.getSettingValue('takapulse_brand_key');
+    const decryptedKey = await decryptSecret(storedKey, env);
+    const hasBrandKey = Boolean((decryptedKey || env.TAKAPULSE_BRAND_KEY || '').trim());
+
+    return c.json({
+      ok: true,
+      takapulse_enabled: enabled,
+      takapulse_base_url: normalizedBaseUrl,
+      has_brand_key: hasBrandKey,
+    });
+  });
+
   app.get('/admin/settings', async (c) => {
     const repo = c.get('repo');
     const env = c.get('env');
@@ -2116,6 +2286,8 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
           const envFallback =
             item.key === 'bot_token'
               ? env.TELEGRAM_BOT_TOKEN || env.BOT_TOKEN
+              : item.key === 'takapulse_brand_key'
+              ? env.TAKAPULSE_BRAND_KEY
               : item.key === 'payment_gateway_api_key'
               ? env.PAYMENT_GATEWAY_API_KEY
               : item.key === 'google_client_secret'
@@ -2124,7 +2296,10 @@ export function createTaskBotApp(workerEnv?: Partial<TaskBotEnv>) {
           const effective = decrypted || envFallback || '';
           return {
             ...item,
-            value: item.key === 'google_client_secret' ? '' : maskSecret(effective),
+            value:
+              item.key === 'google_client_secret' || item.key === 'takapulse_brand_key'
+                ? ''
+                : maskSecret(effective),
             configured: Boolean(effective.trim()),
           };
         }

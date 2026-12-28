@@ -29,6 +29,7 @@ import {
   Pencil,
   ShieldCheck,
   Eye,
+  EyeOff,
   Camera,
   Lock,
   LogOut,
@@ -94,7 +95,7 @@ type AdminTab =
   | 'deposits'
   | 'users'
   | 'settings';
-type SettingsSection = 'branding' | 'google' | 'domain' | 'payments';
+type SettingsSection = 'branding' | 'takapulse' | 'google' | 'domain' | 'payments';
 
 interface AdminAuthStatus {
   authenticated: boolean;
@@ -222,6 +223,20 @@ export function AdminView() {
   });
   const [savingSettings, setSavingSettings] = useState(false);
 
+  // TakaPulse Payment Gateway Settings state
+  const [takaPulseForm, setTakaPulseForm] = useState({
+    takapulse_enabled: false,
+    takapulse_base_url: '',
+    takapulse_brand_key: '',
+  });
+  const [hasTakaPulseBrandKey, setHasTakaPulseBrandKey] = useState(false);
+  const [showTakaPulseBrandKey, setShowTakaPulseBrandKey] = useState(false);
+  const [savingTakaPulse, setSavingTakaPulse] = useState(false);
+  const [takaPulseNotice, setTakaPulseNotice] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+
   // Admin-only release update banner state
   const [updateInfo, setUpdateInfo] = useState<AdminUpdateStatus | null>(null);
   const [updatingSite, setUpdatingSite] = useState(false);
@@ -256,7 +271,7 @@ export function AdminView() {
     if (!isAuthenticated) return;
     setLoading(true);
     try {
-      const [ov, ts, subs, ws, ds, us, st] = await Promise.all([
+      const [ov, ts, subs, ws, ds, us, st, tp] = await Promise.all([
         apiRequest<{ overview: AdminOverview }>('/api/admin/overview'),
         apiRequest<{ tasks: TaskRecord[] }>('/api/admin/tasks'),
         apiRequest<{ submissions: TaskSubmissionRecord[] }>('/api/admin/submissions'),
@@ -264,6 +279,11 @@ export function AdminView() {
         apiRequest<{ deposits: DepositRecord[] }>('/api/admin/deposits'),
         apiRequest<{ users: UserRecord[] }>('/api/admin/users'),
         apiRequest<{ settings: SettingItem[]; detected_origin?: string }>('/api/admin/settings'),
+        apiRequest<{
+          takapulse_enabled: boolean;
+          takapulse_base_url: string;
+          has_brand_key: boolean;
+        }>('/api/admin/payment-settings'),
       ]);
       setOverview(ov.overview);
       setTasks(ts.tasks);
@@ -271,6 +291,12 @@ export function AdminView() {
       setWithdrawals(ws.withdrawals);
       setDeposits(ds.deposits);
       setUsers(us.users);
+      setTakaPulseForm({
+        takapulse_enabled: Boolean(tp.takapulse_enabled),
+        takapulse_base_url: (tp.takapulse_base_url || '').trim().replace(/\/+$/, ''),
+        takapulse_brand_key: '',
+      });
+      setHasTakaPulseBrandKey(Boolean(tp.has_brand_key));
 
       const map = new Map(st.settings.map((s) => [s.key, s]));
       setSecretStatus({
@@ -354,11 +380,11 @@ export function AdminView() {
 
   const telegramWebhookEndpoint = `${effectiveOrigin}/api/bot/webhook`;
   const googleRedirectUri = `${effectiveOrigin}/api/auth/google/callback`;
-  const takapayWebhookUrl = `${effectiveOrigin}/api/webhooks/takapay`;
+  const takaPulseWebhookUrl = `${effectiveOrigin}/api/webhooks/takapulse`;
 
   const curlHealth = `curl -s "${effectiveOrigin}/api/health"`;
   const curlBranding = `curl -s "${effectiveOrigin}/api/branding"`;
-  const curlWebhook = `curl -X POST "${takapayWebhookUrl}" \\\n  -H "Content-Type: application/json" \\\n  -H "X-API-Key: YOUR_GATEWAY_API_KEY" \\\n  -d '{"payment_id":"inv_12345","status":"paid","tx_hash":"0x..."}'`;
+  const curlWebhook = `curl -X POST "${takaPulseWebhookUrl}" \\\n  -H "Content-Type: application/json" \\\n  -H "X-Brand-Key: YOUR_TAKAPULSE_BRAND_KEY" \\\n  -d '{"payment_id":"inv_12345","status":"paid","tx_hash":"0x..."}'`;
 
   async function handleAdminPasswordLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -751,6 +777,47 @@ export function AdminView() {
       await loadAll();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not update status.', 'error');
+    }
+  }
+
+  async function handleSaveTakaPulse(e: React.FormEvent) {
+    e.preventDefault();
+    const normalizedBaseUrl = takaPulseForm.takapulse_base_url.trim().replace(/\/+$/, '');
+    setTakaPulseNotice(null);
+    setSavingTakaPulse(true);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        takapulse_enabled: boolean;
+        takapulse_base_url: string;
+        has_brand_key: boolean;
+      }>('/api/admin/payment-settings', {
+        method: 'POST',
+        body: JSON.stringify({
+          takapulse_enabled: takaPulseForm.takapulse_enabled,
+          takapulse_base_url: normalizedBaseUrl,
+          takapulse_brand_key: takaPulseForm.takapulse_brand_key.trim() || undefined,
+        }),
+      });
+      setTakaPulseForm({
+        takapulse_enabled: Boolean(res.takapulse_enabled),
+        takapulse_base_url: (res.takapulse_base_url || normalizedBaseUrl).trim().replace(/\/+$/, ''),
+        takapulse_brand_key: '',
+      });
+      setHasTakaPulseBrandKey(Boolean(res.has_brand_key));
+      setShowTakaPulseBrandKey(false);
+      setTakaPulseNotice({
+        type: 'success',
+        message: 'TakaPulse payment gateway settings saved.',
+      });
+      notify('TakaPulse settings saved.', 'success');
+      await refreshSession();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save TakaPulse settings.';
+      setTakaPulseNotice({ type: 'error', message: msg });
+      notify(msg, 'error');
+    } finally {
+      setSavingTakaPulse(false);
     }
   }
 
@@ -1985,15 +2052,16 @@ export function AdminView() {
             </div>
           </div>
         ) : (
-          /* SETTINGS TAB: Site Branding, Google Login, Domain & API Docs, Payments & Fees */
+          /* SETTINGS TAB: Site Branding, TakaPulse, Google Login, Domain & API Docs, Payments & Fees */
           <div className="space-y-5 max-w-4xl">
             <div className="flex items-center gap-1.5 p-1 rounded-xl bg-white/[0.03] border border-white/10 overflow-x-auto">
               {(
                 [
                   { id: 'branding', label: 'Site Branding', icon: Palette },
+                  { id: 'takapulse', label: 'TakaPulse', icon: CreditCard },
                   { id: 'google', label: 'Google Login', icon: KeyRound },
                   { id: 'domain', label: 'Domain & API Docs', icon: Globe },
-                  { id: 'payments', label: 'Payments & Fees', icon: CreditCard },
+                  { id: 'payments', label: 'Payments & Fees', icon: SlidersHorizontal },
                 ] as const
               ).map((sec) => {
                 const Icon = sec.icon;
@@ -2015,10 +2083,216 @@ export function AdminView() {
               })}
             </div>
 
-            <form
-              onSubmit={handleSaveSettings}
-              className="rounded-2xl border border-white/10 bg-white/[0.03] p-5 sm:p-6 space-y-6"
-            >
+            {settingsSection === 'takapulse' ? (
+              <form
+                onSubmit={handleSaveTakaPulse}
+                className="rounded-2xl border border-white/10 bg-[#0f111a] p-5 sm:p-6 space-y-6"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-base font-semibold text-zinc-100">
+                        TakaPulse Payment Gateway
+                      </h2>
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium border ${
+                          takaPulseForm.takapulse_enabled &&
+                          takaPulseForm.takapulse_base_url.trim() &&
+                          hasTakaPulseBrandKey
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                            : 'bg-zinc-500/10 border-white/10 text-zinc-400'
+                        }`}
+                      >
+                        {takaPulseForm.takapulse_enabled &&
+                        takaPulseForm.takapulse_base_url.trim() &&
+                        hasTakaPulseBrandKey
+                          ? 'Active'
+                          : takaPulseForm.takapulse_enabled
+                          ? 'Needs Credentials'
+                          : 'Off'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-zinc-400">
+                      Connect your TakaPulse app for live BEP20 checkout creation and automatic deposit webhook confirmation.
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={takaPulseForm.takapulse_enabled}
+                    onClick={() => {
+                      setTakaPulseNotice(null);
+                      setTakaPulseForm((prev) => ({
+                        ...prev,
+                        takapulse_enabled: !prev.takapulse_enabled,
+                      }));
+                    }}
+                    className={`self-start sm:self-auto rounded-full px-4 py-1.5 border text-xs font-semibold inline-flex items-center gap-2 shrink-0 whitespace-nowrap transition-colors ${
+                      takaPulseForm.takapulse_enabled
+                        ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                        : 'bg-zinc-500/10 border-white/10 text-zinc-400'
+                    }`}
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        takaPulseForm.takapulse_enabled ? 'bg-emerald-400' : 'bg-zinc-500'
+                      }`}
+                    />
+                    <span>
+                      {takaPulseForm.takapulse_enabled
+                        ? 'Enable TakaPulse: On'
+                        : 'Enable TakaPulse: Off'}
+                    </span>
+                  </button>
+                </div>
+
+                {takaPulseNotice && (
+                  <div
+                    role="status"
+                    className={`rounded-xl border px-4 py-3 text-xs font-medium flex items-center gap-2 ${
+                      takaPulseNotice.type === 'success'
+                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                        : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                    }`}
+                  >
+                    {takaPulseNotice.type === 'success' ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <X className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>{takaPulseNotice.message}</span>
+                  </div>
+                )}
+
+                <div className="space-y-4">
+                  <label className="block space-y-1.5">
+                    <span className="text-xs font-medium text-zinc-300">App Base URL</span>
+                    <input
+                      type="url"
+                      value={takaPulseForm.takapulse_base_url}
+                      onChange={(e) => {
+                        setTakaPulseNotice(null);
+                        setTakaPulseForm((prev) => ({
+                          ...prev,
+                          takapulse_base_url: e.target.value,
+                        }));
+                      }}
+                      onBlur={(e) =>
+                        setTakaPulseForm((prev) => ({
+                          ...prev,
+                          takapulse_base_url: e.target.value.trim().replace(/\/+$/, ''),
+                        }))
+                      }
+                      placeholder="https://pay.yourdomain.com"
+                      className={`${INPUT_CLASS} font-mono text-xs`}
+                    />
+                    <span className="block text-[11px] text-zinc-500">
+                      Normalized automatically with no trailing slash.
+                    </span>
+                  </label>
+
+                  <label className="block space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-zinc-300">Brand Key</span>
+                      <span
+                        className={`text-[11px] font-medium ${
+                          hasTakaPulseBrandKey ? 'text-emerald-400' : 'text-zinc-500'
+                        }`}
+                      >
+                        {hasTakaPulseBrandKey ? 'Saved (leave blank to keep)' : 'Not configured'}
+                      </span>
+                    </div>
+                    <div className="relative flex items-center">
+                      <input
+                        type={showTakaPulseBrandKey ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        value={takaPulseForm.takapulse_brand_key}
+                        onChange={(e) => {
+                          setTakaPulseNotice(null);
+                          setTakaPulseForm((prev) => ({
+                            ...prev,
+                            takapulse_brand_key: e.target.value,
+                          }));
+                        }}
+                        placeholder={
+                          hasTakaPulseBrandKey
+                            ? '•••••••••••••••••••• (Saved — enter a new key to replace)'
+                            : 'Enter TakaPulse Brand Key'
+                        }
+                        className={`${INPUT_CLASS} font-mono text-xs pr-11`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowTakaPulseBrandKey((v) => !v)}
+                        aria-label={showTakaPulseBrandKey ? 'Hide Brand Key' : 'Show Brand Key'}
+                        className="absolute right-2 h-8 w-8 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition-colors"
+                      >
+                        {showTakaPulseBrandKey ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </label>
+
+                  <div className="rounded-xl bg-[#0b0d14] border border-white/10 p-4 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-indigo-300">Webhook URL</span>
+                      <span className="text-[11px] text-zinc-500">Auto-detected</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        readOnly
+                        value={takaPulseWebhookUrl}
+                        aria-label="TakaPulse Webhook URL"
+                        onFocus={(e) => e.currentTarget.select()}
+                        className="flex-1 min-w-0 font-mono text-xs text-zinc-200 bg-[#0f111a] px-3 py-2.5 rounded-lg border border-white/10 focus:outline-none focus:border-indigo-400"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void copyValue(takaPulseWebhookUrl, 'takapulse-webhook')}
+                        className="min-h-[38px] px-3.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-zinc-100 text-xs font-medium inline-flex items-center gap-1.5 shrink-0"
+                      >
+                        {copiedKey === 'takapulse-webhook' ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        <span>{copiedKey === 'takapulse-webhook' ? 'Copied' : 'Copy'}</span>
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-zinc-500">
+                      Paste this URL inside your TakaPulse merchant dashboard webhook settings.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="pt-4 border-t border-white/10 flex items-center justify-between gap-4">
+                  <p className="text-xs text-zinc-500">
+                    Used dynamically for live BEP20 deposits and incoming webhooks.
+                  </p>
+                  <button
+                    type="submit"
+                    disabled={savingTakaPulse}
+                    className="min-h-[42px] px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center gap-2 disabled:opacity-50 whitespace-nowrap shrink-0 shadow-sm shadow-indigo-500/25"
+                  >
+                    {savingTakaPulse ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Save className="w-4 h-4" />
+                    )}
+                    <span>{savingTakaPulse ? 'Saving…' : 'Save Settings'}</span>
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <form
+                onSubmit={handleSaveSettings}
+                className="rounded-2xl border border-white/10 bg-white/[0.03] p-5 sm:p-6 space-y-6"
+              >
               {/* SECTION 1: SITE BRANDING */}
               {settingsSection === 'branding' && (
                 <div className="space-y-6">
@@ -2344,9 +2618,9 @@ export function AdminView() {
                         url: telegramWebhookEndpoint,
                       },
                       {
-                        key: 'wh-takapay',
-                        label: 'BEP20 Payment Webhook URL',
-                        url: takapayWebhookUrl,
+                        key: 'wh-takapulse',
+                        label: 'TakaPulse Payment Webhook URL',
+                        url: takaPulseWebhookUrl,
                       },
                       {
                         key: 'cb-google',
@@ -2432,13 +2706,23 @@ export function AdminView() {
               {/* SECTION 4: PAYMENTS & FEES */}
               {settingsSection === 'payments' && (
                 <div className="space-y-6">
-                  <div className="space-y-1">
-                    <h2 className="text-base font-semibold text-zinc-100">
-                      Payment gateway & wallet limits
-                    </h2>
-                    <p className="text-xs text-zinc-400">
-                      Secret keys are encrypted at rest. Leave secret fields blank to keep the current value.
-                    </p>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <h2 className="text-base font-semibold text-zinc-100">
+                        Wallet limits &amp; fallback gateway
+                      </h2>
+                      <p className="text-xs text-zinc-400">
+                        Configure deposit/withdrawal thresholds, BEP20 fallback address, and support handle.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSettingsSection('takapulse')}
+                      className="self-start sm:self-auto min-h-[36px] px-3.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/30 text-indigo-200 text-xs font-medium inline-flex items-center gap-1.5 shrink-0 transition-colors"
+                    >
+                      <CreditCard className="w-3.5 h-3.5" />
+                      <span>TakaPulse Settings</span>
+                    </button>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -2587,6 +2871,7 @@ export function AdminView() {
                 </button>
               </div>
             </form>
+            )}
           </div>
         )}
       </div>

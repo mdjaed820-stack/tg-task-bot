@@ -49,7 +49,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const isAuthPage = pathname === '/login' || pathname === '/signup';
   const isAdminPage = pathname.startsWith('/admin');
-  const isPublicBrowsePage = pathname === '/' || pathname.startsWith('/tasks');
+  const isChangelogPage = pathname === '/v' || pathname.startsWith('/v/');
+  const isPublicBrowsePage = pathname === '/' || pathname.startsWith('/tasks') || isChangelogPage;
   const isRouteActive = (href: string) =>
     href === '/' ? pathname === '/' : pathname.startsWith(href);
 
@@ -63,7 +64,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <div className="min-h-screen bg-[#09090b] text-zinc-100 flex flex-col">
+    <div
+      className={`min-h-screen text-zinc-100 flex flex-col ${
+        isChangelogPage ? 'bg-[#0b0c12]' : 'bg-[#09090b]'
+      }`}
+    >
       {/* Compact single-row top bar */}
       <header className="sticky top-0 z-30 h-14 bg-[#09090b]/95 border-b border-white/10">
         <div className="max-w-[1440px] mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-6">
@@ -233,7 +238,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               isAdminPage ? 'max-w-[1440px]' : 'max-w-5xl'
             }`}
           >
-            {isAuthPage || isAdminPage ? (
+            {isAuthPage || isAdminPage || isChangelogPage ? (
               <motion.div
                 key={pathname}
                 initial={{ opacity: 0, y: 8 }}
@@ -323,6 +328,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </Link>
                 <Link href="/wallet" className="hover:text-zinc-200 transition-colors">
                   Wallet
+                </Link>
+                <Link href="/v" className="hover:text-zinc-200 transition-colors">
+                  Releases
                 </Link>
                 <Link href="/login" className="hover:text-zinc-200 transition-colors">
                   Sign In

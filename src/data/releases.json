@@ -1,0 +1,46 @@
+{
+  "project": "Task Bot",
+  "latest_version": "v1.2.0",
+  "updated_at": "2026-12-28",
+  "releases": [
+    {
+      "version": "v1.2.0",
+      "date": "2026-12-28",
+      "title": "TakaPulse Payments, Instant Owner Setup & Fast Sync",
+      "badge": "LATEST",
+      "highlights": [
+        "Added TakaPulse Payment Gateway settings in Admin with an enable toggle, custom App Base URL, protected Brand Key storage, and auto-detected webhook URL.",
+        "Introduced a one-time Claim Admin setup flow that locks ownership on first visit and guides you straight into Bot Settings.",
+        "Upgraded initial loading with Fast Sync so member profiles, active tasks, and site preferences arrive together without delay.",
+        "Optimized mobile cards and navigation surfaces for smoother, low-latency scrolling inside the Telegram Mini App.",
+        "Enforced verified Telegram and Google member accounts across the app with all sample demo data removed."
+      ]
+    },
+    {
+      "version": "v1.1.0",
+      "date": "2026-12-20",
+      "title": "White-Label Branding, Google Sign-In & One-Click Updates",
+      "badge": "MAJOR",
+      "highlights": [
+        "Added Site Branding controls to upload a custom Logo and Favicon and personalize your Site Name and Tagline across every page.",
+        "Launched optional one-click Google Sign-In alongside Telegram for seamless web access.",
+        "Enabled automatic live domain detection for bot webhooks, payment callbacks, and sign-in redirects with an optional custom URL override.",
+        "Added an Admin-only Update Available banner with release summaries and safe one-click upgrades.",
+        "Strengthened Admin Console access with protected sessions and encrypted credential storage."
+      ]
+    },
+    {
+      "version": "v1.0.0",
+      "date": "2026-12-12",
+      "title": "Task Bot Launch — Telegram Mini App & USDT Rewards",
+      "badge": "STABLE",
+      "highlights": [
+        "Launched the complete Telegram Mini App on a 24/7 Live Engine with instant /start welcome buttons and referral tracking.",
+        "Built three task formats: Auto Channel Join verification, Post View redirect rewards, and Manual Screenshot proof review.",
+        "Added an integrated BEP20 USDT wallet featuring instant task payouts, balance ledger, withdrawal queue, and duplicate transaction checks.",
+        "Delivered a full Admin Console with campaign management, screenshot lightbox approvals, member controls, and live analytics.",
+        "Powered by a high-speed Cloud Database with Smart Traffic Shield protection for reliable daily operation."
+      ]
+    }
+  ]
+}
